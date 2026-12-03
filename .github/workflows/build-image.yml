@@ -2,14 +2,15 @@
 # run: the images").
 on:
   workflow_dispatch:
-  # Only for testing on this branch: workflow_dispatch can start a workflow only once it is on main.
   push:
-    branches: [apptainer]
+    branches: [main]
 
 name: Build image
 
 jobs:
   build:
+    # contains() ignores case, so "Rebuild Apptainer" counts too.
+    if: github.event_name == 'workflow_dispatch' || contains(join(github.event.commits.*.message, ' '), 'rebuild apptainer')
     runs-on: ubuntu-latest
     timeout-minutes: 360
     permissions:
