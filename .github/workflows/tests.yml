@@ -1,0 +1,34 @@
+# Runs the test suite (README, "Setup and tests").
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+name: Tests
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Julia
+        uses: julia-actions/setup-julia@v1
+        with:
+          version: '1.13.4'
+
+      - name: Cache Julia
+        uses: julia-actions/cache@v2
+
+      - name: Instantiate test project
+        shell: julia --project=test {0}
+        run: |
+          using Pkg
+          Pkg.instantiate()
+
+      - name: Run tests
+        run: julia --project=test -t 4 test/runtests.jl

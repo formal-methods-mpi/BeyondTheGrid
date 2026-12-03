@@ -1,0 +1,29 @@
+## Regenerable on the cluster, for every example: jobs/ (the job list)
+## by step 1, results_large/ (one file per job) by step 2, and CorrelationExample's
+## test_data/ by step 0. configs/ and results_summary/ stay tracked.
+data/*/jobs/
+data/*/results_large/
+data/*/test_data/
+
+## The local runs of slurm/julia_scripts/run_local.jl.
+data/local/
+
+data/PowerTExample/*
+!data/PowerTExample/results_summary/
+
+## configs/ is small (~180K) and the technical report loads all of it.
+!data/PowerTExample/configs/
+
+## Apptainer images, Julia coverage files, notebooks, editors and agents.
+*.sif
+*.jl.cov
+*.jl.*.cov
+*.jl.mem
+*.ipynb
+.ipynb_checkpoints
+.Rproj.user
+.DS_Store
+Thumbs.db
+*~
+.codex
+.claude/
