@@ -16,8 +16,7 @@ true surface. The manuscript and the supplement with the preregistration are on 
 ## Setup and tests
 
 Use **Julia 1.13.4**, the version recorded in the manifests and used by CI and the
-Apptainer images. The project accepts later patches in the 1.13 series; use 1.13.4
-to reproduce the pinned environment.
+Apptainer images. 
 
 ```bash
 julia --project=. -e 'using Pkg; Pkg.instantiate()'
@@ -42,15 +41,7 @@ Every example runs the same numbered steps. Each step is one script in
 ### Cluster setup
 
 Run all cluster commands from the repository root. The scripts use that directory
-as `REPO` and `apptainer/image.sif` as `SIF` by default. To set them explicitly on
-the cluster:
-
-```bash
-cd /path/to/BeyondTheGrid
-export REPO="$PWD"
-export SIF="$REPO/apptainer/image.sif"
-mkdir -p slurm/output
-```
+as `REPO` and `apptainer/image.sif` as `SIF` by default. 
 
 Before submitting jobs, change `#SBATCH --partition=short` in the scripts under
 `slurm/bash_scripts/` to a partition available on your cluster. Check its CPU,
@@ -74,8 +65,7 @@ apptainer build apptainer/image.sif apptainer/image.def
   Rebuild it after any change to either: step 2 runs the image's copy of the scripts, and
   every step uses the image's `src/`.
 
-Building the image needs about 26 GB of RAM. If the build fails at the very end
-(mksquashfs), point `APPTAINER_TMPDIR` at a directory on disk.
+Building the image needs about 26 GB of RAM.
 
 Then copy `image.sif` to the cluster. `.sif` files are gitignored, so `git pull` does not
 bring them.
@@ -89,6 +79,7 @@ file. An example whose truth is itself an expensive simulation lists its test se
 ```bash
 sbatch --array=1-250 slurm/bash_scripts/0_build_test_sets.sh CorrelationExample
 ```
+For a small number of testsets, multiple cpus speed up the build.  
 
 Its true Sobol indices need that truth too, but evaluated at the surrogates' Sobol sample,
 not at the test points:
@@ -133,11 +124,6 @@ of step 3. The benchmark also reports what step 0 cost:
 ```bash
 bash slurm/bash_scripts/submit.sh PowerTPilot --benchmark
 ```
-
-The benchmark writes to `data/<Name>Pilot/results_summary/`: `benchmark.csv` (fit and Sobol
-times per surrogate, convergence), `benchmark_tasks.csv` (the design of each task),
-`benchmark_slurm.csv` (wall time and peak memory per task) and, for an example with prebuilt
-test sets, `benchmark_step0.csv`.
 
 
 ## Running locally
