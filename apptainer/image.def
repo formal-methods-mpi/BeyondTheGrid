@@ -1,0 +1,41 @@
+Bootstrap: localimage
+From: apptainer/base.sif
+
+# Rebuild after any change to src/ or slurm/julia_scripts/.
+# Make sure to have about 26 GB RAM available - quite a lot of packages that need to be precompiled
+# The run step executes the baked-in slurm/julia_scripts (run_single_job.jl and the example file
+# it loads); steps 0, 1 and 3 bind-mount the live slurm/ over them.
+%files
+    src                                  /opt/project/src
+    slurm/julia_scripts                  /opt/project/slurm/julia_scripts
+    apptainer/build_sysimage.jl          /build_sysimage.jl
+    apptainer/precompile_exec.jl         /precompile_exec.jl
+
+%post
+    export JULIA_DEPOT_PATH=/opt/julia_depot
+
+    julia --project=/opt/project \
+          --history-file=no \
+          -O2 \
+          /build_sysimage.jl
+
+    # Smoke-test runtime activation and imports.
+    printf 'using SimulationStrategies, JLD2, KernelFunctions, Random\n@info "smoke test ok" Base.active_project() datadir()\n' > /opt/project/smoketest.jl
+    julia --sysimage /usr/local/share/julia/sys.so \
+          --project=/opt/project \
+          --history-file=no \
+          /opt/project/smoketest.jl
+
+    rm -f /build_sysimage.jl /precompile_exec.jl /opt/project/smoketest.jl
+
+%environment
+    export JULIA_PROJECT=/opt/project
+    export JULIA_DEPOT_PATH=/opt/julia_depot
+    export JULIA_COMPILED_MODULES=yes
+
+%runscript
+    exec "$@"
+
+%labels
+    julia       1.13.4
+    description PowerTExample + PowerANCOVAExample + SobolExample + CorrelationExample -- SimulationStrategies surrogate jobs, shared sysimage

@@ -1,0 +1,13 @@
+* text=auto
+
+# The shell scripts and Apptainer definitions run on Linux, so they keep LF in every
+# checkout, Windows included.
+*.sh  text eol=lf
+*.def text eol=lf
+
+*.jld2 binary
+*.sif  binary
+*.png  binary
+*.jpg  binary
+*.pdf  binary
+*.docx binary
