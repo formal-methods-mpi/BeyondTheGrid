@@ -10,7 +10,7 @@ true surface. The manuscript and the supplement with the preregistration are on 
 
 | Path | Contents |
 |---|---|
-| `src/` | The Julia package `SimulationStrategies` |
+| `src/` | Code |
 | `slurm/`, `apptainer/` | The cluster pipeline: Slurm job scripts and the Apptainer images they run in |
 | `test/` | The test suite |
 | `data/` | Configs and result summaries, one folder per example (`<Name>Pilot/`: the pilots' timings) |
