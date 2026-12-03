@@ -1,23 +1,24 @@
-# SimulationStrategies
+# Beyond the Grid
 
-Code for the Registered Report "Beyond the Grid", which treats simulation studies as
-response-surface problems. For four example simulations (the power of a t-test, the power
-of an ANCOVA, the MSE of three correlation estimators, and Sobol's G* function), it
-compares experimental designs (grid, random, Latin hypercube, also under a fixed
-simulation budget) by how well surrogate models (exact and sparse GPs, XGBoost, a neural
-net) fitted on them recover the true surface.
+Code for the Registered Report "Beyond the Grid: Simulation Studies as Response Surface
+Problems". For four example simulations (the power of a t-test, the power of an ANCOVA, the
+MSE of three correlation estimators, and Sobol's G* function), it compares experimental
+designs (grid, random, Latin hypercube, also under a fixed simulation budget) by how well
+surrogate models (exact and sparse GPs, XGBoost, a neural net) fitted on them recover the
+true surface. The manuscript and the supplement with the preregistration are on the
+[project website](https://formal-methods-mpi.github.io/SimulationStrategies/).
 
 | Path | Contents |
 |---|---|
-| `src/` | The Julia module `SimulationStrategies` |
+| `src/` | The Julia package `SimulationStrategies` |
 | `slurm/`, `apptainer/` | The cluster pipeline: Slurm job scripts and the Apptainer images they run in |
-| `docs/` | The manuscript, the technical report, talks and the plotting code (Quarto) |
 | `test/` | The test suite |
-| `data/` | Configs, job lists and result summaries, one folder per example |
+| `data/` | Configs and result summaries, one folder per example (`<Name>Pilot/`: the pilots' timings) |
 
-Start reading the code with `pipeline_walkthrough.jl`. Step through it line by
-line: it runs one small design through every step and leaves each intermediate object in a
-global. The test suite runs it, so it keeps up with the code.
+Start reading the code with `pipeline_walkthrough.jl`, in a Julia session started with
+`julia --project=.` in the repo root. Step through it line by line: it runs one small design
+through every step and leaves each intermediate object in a global. The test suite runs it,
+so it keeps up with the code.
 
 
 ## Setup and tests
@@ -28,24 +29,8 @@ to reproduce the pinned environment.
 
 ```bash
 julia --project=. -e 'using Pkg; Pkg.instantiate()'
-julia --project=docs -e 'using Pkg; Pkg.instantiate()'
 julia --project=test -t 4 test/runtests.jl   # ~10 min; CI runs it on every push to main
 ```
-
-## The documents
-
-Run from the repo root:
-
-| Document | Render with | Output |
-|---|---|---|
-| Manuscript (`main.qmd`, `sections/`), supplement with the preregistration (`supplement/`), superseded pilot technical report (`pilot/`, also on OSF) | `quarto render docs/RegisteredReport` | `main.pdf`, `supplement.pdf`, `pilot_report.pdf` in `docs/RegisteredReport/` |
-| Talks | `quarto render docs/talks/<talk>.qmd` | the `.html` next to the `.qmd` |
-| Pilot benchmark, once the pilots have run ([Pilot and benchmark](#pilot-and-benchmark)) | `quarto render docs/benchmark/benchmark_report.qmd` | the `.pdf` next to the `.qmd` |
-
-On every push to `main`, `.github/workflows/publish.yml` renders the first row and puts the
-PDFs on the [project website](https://formal-methods-mpi.github.io/SimulationStrategies/).
-
-
 
 ## Running the project on HPC
 
@@ -69,7 +54,7 @@ as `REPO` and `apptainer/image.sif` as `SIF` by default. To set them explicitly 
 the cluster:
 
 ```bash
-cd /path/to/SimulationStrategies
+cd /path/to/BeyondTheGrid
 export REPO="$PWD"
 export SIF="$REPO/apptainer/image.sif"
 mkdir -p slurm/output
@@ -157,13 +142,15 @@ of step 3. The benchmark also reports what step 0 cost:
 bash slurm/bash_scripts/submit.sh PowerTPilot --benchmark
 ```
 
-Once the four pilots have run, push their `results_summary/` from the cluster, pull, and render
-the report ([The documents](#the-documents)).
+The benchmark writes to `data/<Name>Pilot/results_summary/`: `benchmark.csv` (fit and Sobol
+times per surrogate, convergence), `benchmark_tasks.csv` (the design of each task),
+`benchmark_slurm.csv` (wall time and peak memory per task) and, for an example with prebuilt
+test sets, `benchmark_step0.csv`.
 
 
 ## Running locally
 
-`slurm/julia_scripts/run_local.jl` runs steps 0 to 3 of one example on a single computer,
+To try the study without a cluster, `slurm/julia_scripts/run_local.jl` runs steps 0 to 3 of one example on a single computer,
 for a slice of its real job list: the jobs of runs 1 to `<runs>` with at most `<max m>`
 levels per factor. Configs, job ids and random streams are the cluster's, so each job it runs
 is the cluster's job of the same id. It writes to `data/local/<Example>/` (gitignored), laid
