@@ -8,17 +8,9 @@ surrogate models (exact and sparse GPs, XGBoost, a neural net) fitted on them re
 true surface. The manuscript and the supplement with the preregistration are on the
 [project website](https://formal-methods-mpi.github.io/SimulationStrategies/).
 
-| Path | Contents |
-|---|---|
-| `src/` | Code |
-| `slurm/`, `apptainer/` | The cluster pipeline: Slurm job scripts and the Apptainer images they run in |
-| `test/` | The test suite |
-| `data/` | Configs and result summaries, one folder per example (`<Name>Pilot/`: the pilots' timings) |
-
-Start reading the code with `pipeline_walkthrough.jl`, in a Julia session started with
-`julia --project=.` in the repo root. Step through it line by line: it runs one small design
-through every step and leaves each intermediate object in a global. The test suite runs it,
-so it keeps up with the code.
+ `pipeline_walkthrough.jl` can be used in a Julia session to step through the code. 
+ It runs one small design through every step and leaves each intermediate object in a global. 
+ The test suite runs it, so it keeps up with the code.
 
 
 ## Setup and tests
