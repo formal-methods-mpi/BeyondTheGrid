@@ -70,9 +70,10 @@ Building the image needs about 26 GB of RAM.
 Then copy `image.sif` to the cluster. `.sif` files are gitignored, so `git pull` does not
 bring them.
 
-Instead of building and copying it, you can let GitHub build `image.sif`: Actions → Build
-image → Run workflow. The run pushes it to ghcr.io, tagged with the commit, and its summary
-shows the image's SHA-256 and the command that fetches it on the cluster:
+Instead of building and copying it, you can let GitHub build `image.sif`: push to `main`
+with `rebuild apptainer` in a commit message, or Actions → Build image → Run workflow. The
+run pushes it to ghcr.io, tagged with the commit, and its summary shows the image's SHA-256
+and the command that fetches it on the cluster:
 
 ```bash
 apptainer pull apptainer/image.sif oras://ghcr.io/formal-methods-mpi/beyondthegrid:<commit>
