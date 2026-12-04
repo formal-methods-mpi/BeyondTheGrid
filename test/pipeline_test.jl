@@ -187,7 +187,7 @@ end
     @test gp.n_hyperparameter_starts == 5
     @test gp.kernel_functions == [Matern12Kernel, Matern32Kernel, Matern52Kernel]
     @test configs[2] isa FitXGBoostConfig
-    @test (configs[2].num_round, configs[2].patience, configs[2].eta) == (2000, 20, 0.1)
+    @test (configs[2].num_round, configs[2].patience, configs[2].eta) == (10_000, 20, 0.1)
     @test configs[3] isa FitNeuralNetConfig
     @test (configs[3].n_epochs, configs[3].patience) == (20_000, 100)
     # With known noise, the homoscedastic Matérn-5/2 joins as the noise model's robustness check.

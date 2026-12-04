@@ -10,7 +10,7 @@ caps the boosting rounds; training stops early on a validation split (`patience`
 Base.@kwdef struct FitXGBoostConfig <: FitConfig
     return_surrogate::Bool = false
     # Maximum boosting rounds (trees); the fit stops earlier once validation stalls.
-    num_round::Int = 2000
+    num_round::Int = 10_000
     # Rounds without validation improvement before stopping.
     patience::Int = 20
     validation_seed::Xoshiro = Xoshiro(1234)
