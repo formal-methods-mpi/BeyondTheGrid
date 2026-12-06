@@ -305,3 +305,96 @@ end
     # reintroduced N×N adjoint.
     @test bytes < 40 * 1024^2
 end
+
+#########################################################
+## Hand-written kernel-matrix pullback (gradient=:analytic)
+#########################################################
+# The default sparse loss differentiates K_uu and K_uf by hand (`ard_kernelmatrix`). The tests
+# above already compare that default against AbstractGPs' bound through Zygote. These check the
+# pullback on its own, against Zygote through KernelFunctions and against central differences,
+# and the two settings of `gradient` against each other at a Sobol-like size.
+
+## Central differences of a scalar function of one array (vector or matrix), one entry at a time
+## (linear order); gp_gradients_test.jl's `central_differences` takes vectors only.
+function array_central_differences(f, x::AbstractArray; h=1e-6)
+    return map(eachindex(x)) do i
+        step = zero(x)
+        step[i] = h
+        (f(x + step) - f(x - step)) / (2h)
+    end
+end
+
+@testset "hand-written kernel-matrix pullback matches Zygote and central differences" begin
+    rng = Xoshiro(515)
+    kernels = (RBFKernel, Matern12Kernel, Matern32Kernel, Matern52Kernel, Matern72Kernel)
+    for K in kernels, on_points in (false, true)
+        d, N = rand(rng, 1:7), rand(rng, 5:30)
+        M = rand(rng, 2:min(12, N))
+        xs = [SVector{d,Float64}(randn(rng, d)) for _ in 1:N]
+        # On the training points, as every fit starts (init_inducing_points), or off them.
+        z = on_points ? permutedims(reduce(hcat, xs[1:M])) : randn(rng, M, d)
+        ℓ = exp.(0.5 .* randn(rng, d))
+        # Asymmetric weights: the pullback must not assume a symmetric Δ.
+        W_uf, W_uu = randn(rng, M, N), randn(rng, M, M)
+        hand_uf = (ℓ, z) -> sum(W_uf .* SimulationStrategies.ard_kernelmatrix(K, ℓ, z, xs))
+        hand_uu = (ℓ, z) -> sum(W_uu .* SimulationStrategies.ard_kernelmatrix(K, ℓ, z))
+        ref_uf = (ℓ, z) -> sum(W_uf .* kernelmatrix(with_lengthscale(K(), ℓ), X_to_svectors(z), xs))
+        ref_uu = (ℓ, z) -> sum(W_uu .* kernelmatrix(with_lengthscale(K(), ℓ), X_to_svectors(z)))
+        for (hand, ref) in ((hand_uf, ref_uf), (hand_uu, ref_uu))
+            # Same values: both are KernelFunctions' kernelmatrix.
+            @test hand(ℓ, z) ≈ ref(ℓ, z) rtol = 1e-14
+            g_hand = Zygote.gradient(hand, ℓ, z)
+            g_ref = Zygote.gradient(ref, ℓ, z)
+            @test g_hand[1] ≈ g_ref[1] rtol = 1e-9 atol = 1e-12
+            @test g_hand[2] ≈ g_ref[2] rtol = 1e-9 atol = 1e-12
+            # Independent of Zygote: central differences, where the kernel is smooth (Matérn-1/2
+            # has a kink at r = 0, which the on-point case sits on).
+            if !(on_points && K === Matern12Kernel)
+                @test g_hand[1] ≈ array_central_differences(l -> hand(l, z), ℓ) rtol = 1e-5 atol = 1e-7
+                @test vec(g_hand[2]) ≈ array_central_differences(zz -> hand(ℓ, zz), z) rtol = 1e-5 atol = 1e-7
+            end
+        end
+    end
+end
+
+@testset "gradient=:analytic and :zygote give the same loss and gradient at a Sobol-like size" begin
+    rng = Xoshiro(626)
+    d, N, M = 7, 400, 24
+    xs = [SVector{d,Float64}(2 .* rand(rng, d) .- 1) for _ in 1:N]
+    y = [sin(3x[1]) + x[2]^2 + 0.5 * x[3] * x[4] for x in xs]
+    y .-= mean(y)
+    θ = KernelHyperparameters(0.8, fill(1.5, d), 0.01)
+    z = init_inducing_points(xs, M, Xoshiro(5)) .+ 0.01 .* randn(rng, M, d)
+    packed, unpack = ParameterHandling.value_flatten(merge(as_namedtuple(θ), (; z)))
+    for K in (Matern12Kernel, Matern32Kernel, Matern52Kernel), known in (nothing, exp.(randn(rng, N) .- 5))
+        analytic = make_sparse_gp_loss(xs, y, K; known_noise_var=known, gradient=:analytic) ∘ unpack
+        zygote = make_sparse_gp_loss(xs, y, K; known_noise_var=known, gradient=:zygote) ∘ unpack
+        value_analytic, gradient_analytic = Zygote.withgradient(analytic, packed)
+        value_zygote, gradient_zygote = Zygote.withgradient(zygote, packed)
+        @test value_analytic ≈ value_zygote rtol = 1e-12
+        @test only(gradient_analytic) ≈ only(gradient_zygote) rtol = 1e-8
+        # The point of the hand-written pullback: far less memory per gradient. One call each
+        # first, so that compilation is not counted.
+        Zygote.gradient(analytic, packed)
+        Zygote.gradient(zygote, packed)
+        bytes_analytic = @allocated Zygote.gradient(analytic, packed)
+        bytes_zygote = @allocated Zygote.gradient(zygote, packed)
+        @test bytes_analytic < bytes_zygote / 2
+    end
+end
+
+@testset "the gradient setting is checked and passed through" begin
+    xs, y, d = small_standardized_training_set()
+    @test FitSparseGPConfig().gradient === :analytic
+    @test_throws ArgumentError make_sparse_gp_loss(xs, y, Matern52Kernel; gradient=:enzyme)
+    # Both settings fit through the whole pipeline.
+    training_data = small_training_data()
+    for gradient in (:analytic, :zygote)
+        config = FitSparseGPConfig(; kernel_functions=[Matern52Kernel], n_hyperparameter_starts=1, n_inducing=4,
+            maxiter=50, gradient)
+        results = with_logger(NullLogger()) do
+            fit_and_evaluate(training_data, training_data, config)
+        end
+        @test all(isfinite, only(values(results)).diff)
+    end
+end
