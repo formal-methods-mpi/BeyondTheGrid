@@ -264,9 +264,8 @@ end
 function optimize_sparse_loss_zygote(loss, θ_init::KernelHyperparameters, z_init::AbstractMatrix{Float64}; maxiter=10_000, show_trace::Bool=false)
 
     # With the inducing points among the parameters, |g| never reaches Optim's 1e-8 and x/f
-    # never stall exactly, so without a tolerance on f every start ran to maxiter. 1e-7, not
-    # 1e-6: at 1e-6, two fits whose gradients agreed to 1e-14 stopped 4e-6 apart in the bound.
-    options = Optim.Options(; iterations=maxiter, show_trace, f_reltol=1e-7)
+    # never stall exactly, so without a tolerance on f every start ran to maxiter.
+    options = Optim.Options(; iterations=maxiter, show_trace, f_reltol=1e-6)
 
     init = (; σ2=θ_init.σ2, ℓ=θ_init.ℓ, noise_var=θ_init.noise_var, z=Matrix{Float64}(z_init))
     θ_flat_init, unflatten = flatten_hyperparameters(init)
