@@ -189,7 +189,7 @@ end
     @test configs[2] isa FitXGBoostConfig
     @test (configs[2].num_round, configs[2].patience, configs[2].eta) == (10_000, 20, 0.1)
     @test configs[3] isa FitNeuralNetConfig
-    @test (configs[3].n_epochs, configs[3].patience) == (20_000, 100)
+    @test (configs[3].n_epochs, configs[3].patience) == (100_000, 100)
     # With known noise, the homoscedastic Matérn-5/2 joins as the noise model's robustness check.
     noisy = default_fit_configs(first(small_correlation_training_data()))
     @test length(noisy) == 4 && noisy[1].noise_model === :known_plus_nugget

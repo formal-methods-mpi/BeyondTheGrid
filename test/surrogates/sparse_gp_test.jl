@@ -383,6 +383,46 @@ end
     end
 end
 
+@testset "gradient=:analytic matches entry by entry on Sobol's own data, at the start and after the fit" begin
+    ## The smallest Sobol training set (3^7 = 2187 points), built as step 2 builds it, with the
+    ## study's 256 inducing points, known noise and primary kernel.
+    examples_dir = joinpath(@__DIR__, "..", "..", "slurm", "julia_scripts", "examples")
+    example = load_example(joinpath(examples_dir, "SobolExample.jl"))
+    config = only(c for (c, _) in Base.invokelatest(example.designs) if c.design_tag == :graded_noisy)
+    job = only(j for j in build_job_list(config) if j.dim_size == 3 && j.run == 1 && j.DOE == :lhs)
+    training = Base.invokelatest(build_training_data_per_job, job, config,
+        job_y_function(example.y_factory, job, config))
+    fit_config = FitSparseGPConfig()
+    prep = prep_fit(training, training, sample_hyperparameter_divs(fit_config))
+    xs, y, v = X_to_svectors(prep.train_s.X), prep.train_s.y, prep.known_noise_var
+    N, K = length(xs), Matern52Kernel
+    z_init = init_inducing_points(xs, fit_config.n_inducing, copy(fit_config.inducing_seed))
+    θ_start = first(prep.hyper_sets)
+    ## Capped at 500 iterations for time, so it warns that it did not converge; any point will do here.
+    fit = with_logger(NullLogger()) do
+        find_sparse_hyperparameters(xs, y, [θ_start], K, z_init; known_noise_var=v, maxiter=500)
+    end
+
+    rng, h = Xoshiro(7), 1e-4
+    for (θ, z) in ((θ_start, z_init), (fit.θ, fit.z))
+        packed, unpack = ParameterHandling.value_flatten(merge(as_namedtuple(θ), (; z)))
+        analytic = make_sparse_gp_loss(xs, y, K; known_noise_var=v) ∘ unpack
+        zygote = make_sparse_gp_loss(xs, y, K; known_noise_var=v, gradient=:zygote) ∘ unpack
+        @test analytic(packed) ≈ zygote(packed) rtol = 1e-10
+        G, G_zygote = only(Zygote.gradient(analytic, packed)), only(Zygote.gradient(zygote, packed))
+        for k in eachindex(G)   # one test per entry, so a failure prints both numbers
+            @test isapprox(G[k], G_zygote[k]; rtol=1e-6, atol=1e-8 * N)
+        end
+        ## Central differences of the loss: every hyperparameter and 20 random inducing-point coordinates.
+        p = length(packed) - length(z)
+        for k in [1:p; p .+ rand(rng, 1:length(z), 20)]
+            step = h .* (eachindex(packed) .== k)
+            fd = (analytic(packed .+ step) - analytic(packed .- step)) / (2h)
+            @test isapprox(G[k], fd; rtol=1e-4, atol=1e-7 * N)
+        end
+    end
+end
+
 @testset "the gradient setting is checked and passed through" begin
     xs, y, d = small_standardized_training_set()
     @test FitSparseGPConfig().gradient === :analytic

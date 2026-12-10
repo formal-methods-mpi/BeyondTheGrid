@@ -1,25 +1,52 @@
 @isdefined(ttest_config) || include(joinpath(@__DIR__, "..", "test_helpers.jl"))
 using Test, ParameterHandling, KernelFunctions, Statistics, Random, Zygote
-using SimulationStrategies, LinearAlgebra, Optim
+using SimulationStrategies, LinearAlgebra, Optim, StaticArrays
 using SimulationStrategies: optimize_loss_analytic, X_to_svectors, prep_fit,
     gp_nll!, gp_nll_and_grad!, GPGradCache, analytic_penalized_nll,
     GPOptimBestCandidate, record_gp_candidate!, first_valid_candidate, kernel_hyperparameters_from_flat,
-    snr_penalty, snr_penalty_gradient, sanitize_gradient!
+    snr_penalty, snr_penalty_gradient, sanitize_gradient!, analytic_objective!
 
-## The objective and gradient the optimizer gets from the analytic path, assembled as
-## optimize_loss_analytic does: the NLML and its log-space gradient (gp_nll_and_grad!) plus
-## the SNR penalty and its gradient, chain-ruled into the same log coordinates.
-function analytic_objective(X, nt, y, K, jitter, v)
-    nll, g = gp_nll_and_grad!(GPGradCache(size(X, 1)), X, nt, y, K, jitter, v)
-    offset = v === nothing ? 0.0 : mean(v)
-    gp = snr_penalty_gradient(nt; jitter_term=jitter, noise_offset=offset)
-    G = vcat(g.σ2 + gp.σ2 * nt.σ2, g.ℓ..., g.noise_var + gp.noise_var * nt.noise_var)
-    return nll + snr_penalty(nt; jitter_term=jitter, noise_offset=offset), G
+## The objective and gradient optimize_loss_analytic hands Optim at the flat vector `flat`:
+## the production function itself (analytic_objective!), not a copy of its assembly.
+function optimizer_objective(X, y, unflatten, flat, K, v)
+    G = similar(flat)
+    value = analytic_objective!(G, GPGradCache(size(X, 1)), X, y, unflatten, flat, K, v)
+    return value, G
 end
 
 ## Central differences of `f` at `u`, one coordinate at a time.
 function central_differences(f, u; h=1e-6)
     return [(f(u .+ h .* (1:length(u) .== i)) - f(u .- h .* (1:length(u) .== i))) / (2h) for i in eachindex(u)]
+end
+
+## Value and gradient at θ against AbstractGPs, Zygote and central differences; returns Zygote's.
+function check_against_references(X, y, K, v, θ)
+    n = size(X, 1)
+    flat, unflatten = ParameterHandling.value_flatten(as_namedtuple(θ))
+    flat = Float64.(flat)
+    loss = make_gp_loss(X_to_svectors(X), y, K; known_noise_var=v) ∘ unflatten
+    value, G = optimizer_objective(X, y, unflatten, flat, K, v)
+
+    ## Every entry sums over the n points, so its rounding error, and atol, grow with n.
+    ## 1e-8·n covers a near-singular K (ANCOVA grid, 243 points: 6e-7 apart).
+    @test isapprox(value, loss(flat); rtol=1e-10, atol=1e-8 * n)
+    ## h = 1e-4: at hundreds of points the loss's rounding noise swamps a step of 1e-6.
+    G_zygote, G_differences = only(Zygote.gradient(loss, flat)), central_differences(loss, flat; h=1e-4)
+    for k in eachindex(G)   # one test per entry, so a failure prints both numbers
+        @test isapprox(G[k], G_zygote[k]; rtol=1e-6, atol=1e-8 * n)
+        @test isapprox(G[k], G_differences[k]; rtol=1e-4, atol=1e-7 * n)
+    end
+    return G_zygote
+end
+
+## The checks at θ_start and at the optimum find_hyperparameters reaches from it.
+function check_fit(X, y, K, v, θ_start)
+    θ_optimum = find_hyperparameters(X_to_svectors(X), y, [θ_start], K; known_noise_var=v).θ
+    G_start = check_against_references(X, y, K, v, θ_start)
+    G_optimum = check_against_references(X, y, K, v, θ_optimum)
+    ## The optimizer must stop where Zygote's gradient is ~0. Mostly ≤ 4e-7 of the start's
+    ## norm; 1.1e-4 on the ANCOVA grid, where the loss's rounding noise stops it early.
+    @test norm(G_optimum) < 1e-3 * norm(G_start)
 end
 
 @testset "the analytic gradient matches Zygote and finite differences of the AbstractGPs loss" begin
@@ -51,9 +78,11 @@ end
             flat, unflatten = ParameterHandling.value_flatten(as_namedtuple(θ))
             flat = Float64.(flat)
             loss = make_gp_loss(xs, y, K; jitter_term=jitter, known_noise_var=v) ∘ unflatten
-            value, G = analytic_objective(X, unflatten(flat), y, K, jitter, v)
+            value, G = optimizer_objective(X, y, unflatten, flat, K, v)
 
             @test isapprox(value, loss(flat); rtol=1e-10)
+            ## The value-only probe the line search uses agrees with the fused call.
+            @test analytic_objective!(nothing, GPGradCache(n), X, y, unflatten, flat, K, v) == value
             ## Entry by entry, so that a small entry cannot hide behind a large one in a norm.
             G_zygote, G_differences = only(Zygote.gradient(loss, flat)), central_differences(loss, flat)
             @test all(isapprox.(G, G_zygote; rtol=1e-6, atol=1e-8))
@@ -68,45 +97,46 @@ end
     ## reaches from them, where real data run into flat directions (ANCOVA's unused factors
     ## end with lengthscales beyond 1e14) that the synthetic problems above do not reach.
     LinearAlgebra.BLAS.set_num_threads(1)
-    jitter = SimulationStrategies.GP_JITTER
     examples_dir = joinpath(@__DIR__, "..", "..", "slurm", "julia_scripts", "examples")
-    cases = [   # 3^3, 2^5 and 3^4 training points
-        ("PowerTExample", :restricted_noisy, 3),
-        ("PowerANCOVAExample", :restricted_noisy, 2),
-        ("CorrelationExample", :restricted_noisy, 3),
+    cases = [   # PowerT 27, 125 (also noise-free) and 512 (its largest) points, ANCOVA 32, 243 and 1024, Correlation 81 and 625
+        ("PowerTExample", :restricted_noisy, 3, :random),
+        ("PowerTExample", :restricted_noisy, 5, :lhs),
+        ("PowerTExample", :restricted_noisy, 8, :grid_even),
+        ("PowerTExample", :restricted_noise_free, 5, :random),   # nugget alone: K worst conditioned
+        ("PowerANCOVAExample", :restricted_noisy, 2, :random),
+        ("PowerANCOVAExample", :restricted_noisy, 3, :grid_uneven),
+        ("PowerANCOVAExample", :restricted_noisy, 4, :random),
+        ("CorrelationExample", :restricted_noisy, 3, :random),
+        ("CorrelationExample", :restricted_noisy, 5, :lhs),
     ]
 
-    @testset "$name" for (name, tag, n_per_dim) in cases
+    @testset "$name, $n_per_dim levels, $DOE" for (name, tag, n_per_dim, DOE) in cases
         example = load_example(joinpath(examples_dir, "$name.jl"))
         config = only(c for (c, _) in Base.invokelatest(example.designs) if c.design_tag == tag)
-        job = only(j for j in build_job_list(config) if j.dim_size == n_per_dim && j.run == 1 && j.DOE == :random)
+        job = only(j for j in build_job_list(config) if j.dim_size == n_per_dim && j.run == 1 && j.DOE == DOE)
         training = Base.invokelatest(build_training_data_per_job, job, config,
             job_y_function(example.y_factory, job, config))
         prep = prep_fit(training, training, sample_hyperparameter_divs(FitGPConfig()))
         X, y, v = prep.train_s.X, prep.train_s.y, prep.known_noise_var
-        xs = X_to_svectors(X)
-        @test v !== nothing   # the known noise is in the check
-        θ_start = first(prep.hyper_sets)
-        
+        @test (v === nothing) == (tag === :restricted_noise_free)   # known noise exactly where simulated
         for K in FitGPConfig().kernel_functions
-            θ_optimum = find_hyperparameters(xs, y, [θ_start], K; known_noise_var=v).θ
-            G_zygote_start, G_zygote_optimum = map((θ_start, θ_optimum)) do θ
-                flat, unflatten = ParameterHandling.value_flatten(as_namedtuple(θ))
-                flat = Float64.(flat)
-                loss = make_gp_loss(xs, y, K; jitter_term=jitter, known_noise_var=v) ∘ unflatten
-                value, G = analytic_objective(X, unflatten(flat), y, K, jitter, v)
+            check_fit(X, y, K, v, first(prep.hyper_sets))
+        end
+    end
+end
 
-                @test isapprox(value, loss(flat); rtol=1e-10)
-                G_zygote, G_differences = only(Zygote.gradient(loss, flat)), central_differences(loss, flat)
-                @test all(isapprox.(G, G_zygote; rtol=1e-6, atol=1e-8))
-                @test all(isapprox.(G, G_differences; rtol=1e-4, atol=1e-6))
-                G_zygote
-            end
-            ## analytic_objective copies how optimize_loss_analytic assembles the gradient, so the
-            ## checks above would miss a bug in the optimizer's own copy (an entry out of order, a
-            ## term dropped). Its optimum must then be stationary by Zygote's gradient: measured
-            ## ≤ 4e-7 of the start's norm on these data.
-            @test norm(G_zygote_optimum) < 1e-4 * norm(G_zygote_start)
+@testset "the analytic gradient on random functions with hundreds of points" begin
+    ## Random smooth functions: sums of 5 sine waves with random directions, frequencies and phases.
+    rng = Random.Xoshiro(31)
+    for (n, d) in ((200, 2), (500, 5)), known_noise in (false, true)
+        X = rand(rng, n, d)
+        W, b, a = 3 .* randn(rng, 5, d), 2π .* rand(rng, 5), randn(rng, 5)
+        y = [sum(a .* sin.(W * X[i, :] .+ b)) for i in 1:n] .+ 0.05 .* randn(rng, n)
+        y .-= mean(y)
+        v = known_noise ? 0.001 .+ 0.004 .* rand(rng, n) : nothing
+        θ_start = KernelHyperparameters(var(y), fill(0.5, d), var(y) / 100)
+        @testset "n = $n, d = $d, $(nameof(K)), known noise $known_noise" for K in FitGPConfig().kernel_functions
+            check_fit(X, y, K, v, θ_start)
         end
     end
 end
@@ -214,6 +244,33 @@ end
     @test gp_nll!(cache, Xdup, θ_pd, y, K, 0.0) == Inf
     nll_pd, _ = gp_nll_and_grad!(cache, Xdup, θ_pd, y, K, 0.0)
     @test nll_pd == Inf
+end
+
+@testset "bad training data throws, instead of counting as a non-converged fit" begin
+    ## Without the check, a NaN anywhere makes every proposal Inf, every start fails, and the fit
+    ## would end as a FitFailure, which evaluation_or_failure records as non-convergence. These
+    ## are ArgumentError / DimensionMismatch instead, which it rethrows.
+    Random.seed!(5)
+    n, d = 8, 2
+    xs0 = X_to_svectors(rand(n, d))
+    y0 = randn(n)
+    v0 = fill(0.01, n)
+    starts0 = [KernelHyperparameters(1.0, fill(0.5, d), 0.1)]
+    fit_data(; xs=xs0, y=y0, v=v0, starts=starts0) = find_hyperparameters(xs, y, starts, Matern52Kernel; known_noise_var=v)
+    xs, y, v = xs0, y0, v0
+
+    @test fit_data().θ isa KernelHyperparameters                            # good data still fits
+    @test_throws ArgumentError fit_data(y=[NaN; y[2:end]])
+    @test_throws ArgumentError fit_data(y=[Inf; y[2:end]])
+    @test_throws ArgumentError fit_data(xs=vcat([SVector(NaN, 0.5)], xs[2:end]))
+    @test_throws ArgumentError fit_data(v=[NaN; v[2:end]])
+    @test_throws ArgumentError fit_data(v=[-1e-3; v[2:end]])
+    @test_throws DimensionMismatch fit_data(v=v[1:end-1])
+    @test_throws DimensionMismatch fit_data(y=y[1:end-1])
+    @test_throws DimensionMismatch fit_data(starts=[KernelHyperparameters(1.0, [0.5], 0.1)])
+
+    ## Neither error type is swallowed as a failed fit.
+    @test_throws ArgumentError SimulationStrategies.evaluation_or_failure(() -> fit_data(v=[NaN; v[2:end]]), Matern52Kernel)
 end
 
 @testset "analytic value-only probe returns clean Inf, never NaN" begin

@@ -13,6 +13,8 @@ criterion). `known_noise_var` adds per-point noise variances to the fitted nugge
 """
 function find_hyperparameters(xs::Vector{SVector{N,Float64}}, y::Vector{Float64}, hyperparameter_sets::Vector{KernelHyperparameters}, ::Type{K}; label=nothing, maxiter::Int=10_000, show_trace::Bool=false, known_noise_var::Union{Vector{Float64},Nothing}=nothing) where {N,K<:KernelFunctions.Kernel}
 
+    check_gp_training_data(xs, y, known_noise_var, hyperparameter_sets)
+
     # `opt`, the Optim result, flags a non-converged best run below.
     i, results = best_start(hyperparameter_sets, K) do start
         θ_opt, opt_result, fmin = optimize_loss_analytic(xs, y, start, K; maxiter, show_trace, known_noise_var)
@@ -24,6 +26,31 @@ function find_hyperparameters(xs::Vector{SVector{N,Float64}}, y::Vector{Float64}
     converged = Optim.converged(best.opt)
     converged || log_nonconvergence(label, K, i, hyperparameter_sets[i], best.θ, best.opt; gradient=:analytic)
     return (θ=best.θ, converged)
+end
+
+# Throws for training data the fit must not see. A NaN or Inf in the inputs, the outcomes or the
+# known noise makes every proposal's objective Inf, so every start fails and the fit would be
+# recorded as a FitFailure, i.e. as an ordinary non-converged fit. These are data bugs instead,
+# and ArgumentError / DimensionMismatch are rethrown by `evaluation_or_failure`. The length
+# checks also protect the `@inbounds` reads of `v[i]` and `ℓ[d]` in gp_gradients.jl.
+function check_gp_training_data(xs::Vector{SVector{N,Float64}}, y::AbstractVector{<:Real},
+                                known_noise_var::Union{Vector{Float64},Nothing},
+                                hyperparameter_sets::Vector{KernelHyperparameters}) where {N}
+    n = length(xs)
+    length(y) == n || throw(DimensionMismatch("GP training data: $n inputs but $(length(y)) outcomes."))
+    all(x -> all(isfinite, x), xs) || throw(ArgumentError("GP training inputs must be finite."))
+    all(isfinite, y) || throw(ArgumentError("GP training outcomes must be finite; got $(count(!isfinite, y)) non-finite of $n."))
+    if known_noise_var !== nothing
+        length(known_noise_var) == n || throw(DimensionMismatch(
+            "known_noise_var has $(length(known_noise_var)) entries for $n training points."))
+        all(v -> isfinite(v) && v >= 0.0, known_noise_var) || throw(ArgumentError(
+            "known_noise_var must be finite and non-negative; got $(count(v -> !(isfinite(v) && v >= 0.0), known_noise_var)) bad of $n."))
+    end
+    for θ in hyperparameter_sets
+        length(θ.ℓ) == N || throw(DimensionMismatch(
+            "A hyperparameter start has $(length(θ.ℓ)) lengthscales for $N input dimensions."))
+    end
+    return nothing
 end
 
 # The multi-start, shared by the exact and the sparse GP: fit from every start
@@ -102,14 +129,36 @@ function analytic_penalized_nll(cache::GPGradCache, Xmat, nt, yv::Vector{Float64
     return isfinite(nll) ? nll + snr_penalty(nt; jitter_term=jitter_term, noise_offset=noise_offset) : Inf
 end
 
+# The SNR penalty's noise offset under known noise: its mean variance (0 without).
+known_noise_offset(known_noise_var) = known_noise_var === nothing ? 0.0 : mean(known_noise_var)
+
+# What the optimizer sees at the flat log-space vector `u`: the penalized NLML, and, if `G` is
+# not `nothing`, its gradient written into `G` (σ2, ℓ..., noise_var, the flattening order of
+# `as_namedtuple`). The NLML's gradient (gp_nll_and_grad!) is already in log coordinates; the
+# SNR penalty's is chain-ruled into them here (×θ; it has none for ℓ). A non-finite gradient
+# means a rejected proposal: `G` is made finite and the value is Inf. Without `G`, the value
+# alone (a line-search probe). The tests call this function, not a copy of it.
+function analytic_objective!(G, cache::GPGradCache, Xmat, yv::Vector{Float64}, unflatten, u,
+                             ::Type{K}, known_noise_var=nothing) where {K<:KernelFunctions.Kernel}
+    nt = unflatten(u)
+    noise_offset = known_noise_offset(known_noise_var)
+    G === nothing && return analytic_penalized_nll(cache, Xmat, nt, yv, K, GP_JITTER, known_noise_var, noise_offset)
+
+    nll, g = gp_nll_and_grad!(cache, Xmat, nt, yv, K, GP_JITTER, known_noise_var)
+    G .= vcat(g.σ2, g.ℓ..., g.noise_var)
+    gp = snr_penalty_gradient(nt; noise_offset=noise_offset)
+    G[1] += gp.σ2 * nt.σ2
+    G[end] += gp.noise_var * nt.noise_var
+    bad_gradient = sanitize_gradient!(G)
+    return bad_gradient ? Inf : nll + snr_penalty(nt; noise_offset=noise_offset)
+end
+
 # One L-BFGS run from `θ_init`: the NLML and its analytic gradient (gp_nll_and_grad!) plus the
 # SNR penalty, in log coordinates. Returns the hyperparameters, the Optim result and the
 # objective at those hyperparameters, which scores the start in `find_hyperparameters`.
 function optimize_loss_analytic(xs::Vector{SVector{N,Float64}}, y::AbstractVector{<:Real}, θ_init::KernelHyperparameters, ::Type{K}; maxiter=10_000, show_trace::Bool=false, known_noise_var::Union{Vector{Float64},Nothing}=nothing) where {N,K<:KernelFunctions.Kernel}
 
     options = Optim.Options(; iterations=maxiter, show_trace)
-
-    noise_offset = known_noise_var === nothing ? 0.0 : mean(known_noise_var)
 
     θ_flat_init, unflatten = flatten_hyperparameters(as_namedtuple(θ_init))
 
@@ -121,21 +170,7 @@ function optimize_loss_analytic(xs::Vector{SVector{N,Float64}}, y::AbstractVecto
 
     # https://julianlsolvers.github.io/Optim.jl/stable/#user/tipsandtricks/#avoid-repeating-computations
     fg! = function (F, G, u)
-        nt = unflatten(u)
-        if G !== nothing
-            nll, g = gp_nll_and_grad!(cache, Xmat, nt, yv, K, GP_JITTER, known_noise_var)
-            G .= vcat(g.σ2, g.ℓ..., g.noise_var)
-            # Plus the SNR penalty's gradient, in log coordinates (it has none for ℓ).
-            gp = snr_penalty_gradient(nt; noise_offset=noise_offset)
-            G[1] += gp.σ2 * nt.σ2
-            G[end] += gp.noise_var * nt.noise_var
-            bad_gradient = sanitize_gradient!(G)
-            # A non-finite gradient means a rejected proposal (gp_nll_and_grad! returned Inf).
-            value = bad_gradient ? Inf : nll + snr_penalty(nt; noise_offset=noise_offset)
-        else
-            # Value only: a line-search probe.
-            value = analytic_penalized_nll(cache, Xmat, nt, yv, K, GP_JITTER, known_noise_var, noise_offset)
-        end
+        value = analytic_objective!(G, cache, Xmat, yv, unflatten, u, K, known_noise_var)
         record_gp_candidate!(best_candidate, u, value)
         return F === nothing ? nothing : value
     end
