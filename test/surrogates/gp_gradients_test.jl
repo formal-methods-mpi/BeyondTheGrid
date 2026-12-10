@@ -14,9 +14,15 @@ function optimizer_objective(X, y, unflatten, flat, K, v)
     return value, G
 end
 
-## Central differences of `f` at `u`, one coordinate at a time.
-function central_differences(f, u; h=1e-6)
-    return [(f(u .+ h .* (1:length(u) .== i)) - f(u .- h .* (1:length(u) .== i))) / (2h) for i in eachindex(u)]
+## Fourth-order central differences of `f` at `u`, one coordinate at a time. Rounding noise in
+## `f` enters as noise / h and depends on the CPU (OpenBLAS picks its routines by CPU type). The
+## two-point formula needs a small h, and with a near-singular K its noise then exceeds the
+## tolerance on some machines only. The error of this one is O(h⁴), which allows a larger h.
+function central_differences(f, u; h=2e-3)
+    return map(eachindex(u)) do i
+        f_at(step) = f(u .+ step .* (eachindex(u) .== i))
+        (8 * (f_at(h) - f_at(-h)) - (f_at(2h) - f_at(-2h))) / (12h)
+    end
 end
 
 ## Value and gradient at θ against AbstractGPs, Zygote and central differences; returns Zygote's.
@@ -30,8 +36,7 @@ function check_against_references(X, y, K, v, θ)
     ## Every entry sums over the n points, so its rounding error, and atol, grow with n.
     ## 1e-8·n covers a near-singular K (ANCOVA grid, 243 points: 6e-7 apart).
     @test isapprox(value, loss(flat); rtol=1e-10, atol=1e-8 * n)
-    ## h = 1e-4: at hundreds of points the loss's rounding noise swamps a step of 1e-6.
-    G_zygote, G_differences = only(Zygote.gradient(loss, flat)), central_differences(loss, flat; h=1e-4)
+    G_zygote, G_differences = only(Zygote.gradient(loss, flat)), central_differences(loss, flat)
     for k in eachindex(G)   # one test per entry, so a failure prints both numbers
         @test isapprox(G[k], G_zygote[k]; rtol=1e-6, atol=1e-8 * n)
         @test isapprox(G[k], G_differences[k]; rtol=1e-4, atol=1e-7 * n)
