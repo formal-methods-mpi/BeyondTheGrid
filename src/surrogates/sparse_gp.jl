@@ -258,14 +258,17 @@ function zygote_fg!(loss_packed)
     end
 end
 
+# Relative change in the bound below which the sparse GP's optimizer stops. With the inducing
+# points among the parameters, |g| never reaches Optim's 1e-8 and x/f never stall exactly, so
+# without a tolerance on f every start ran to maxiter.
+const SPARSE_F_RELTOL = 1e-6
+
 # Zygote-differentiated joint optimization of (kernel hyperparameters, inducing points) over
 # the negative VFE ELBO, with z in the same flattened parameter vector as the
 # hyperparameters, so Optim/Zygote see one unconstrained optimization problem.
 function optimize_sparse_loss_zygote(loss, θ_init::KernelHyperparameters, z_init::AbstractMatrix{Float64}; maxiter=10_000, show_trace::Bool=false)
 
-    # With the inducing points among the parameters, |g| never reaches Optim's 1e-8 and x/f
-    # never stall exactly, so without a tolerance on f every start ran to maxiter.
-    options = Optim.Options(; iterations=maxiter, show_trace, f_reltol=1e-6)
+    options = Optim.Options(; iterations=maxiter, show_trace, f_reltol=SPARSE_F_RELTOL)
 
     init = (; σ2=θ_init.σ2, ℓ=θ_init.ℓ, noise_var=θ_init.noise_var, z=Matrix{Float64}(z_init))
     θ_flat_init, unflatten = flatten_hyperparameters(init)
