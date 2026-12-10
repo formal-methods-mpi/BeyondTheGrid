@@ -11,7 +11,7 @@ Base.@kwdef struct FitNeuralNetConfig <: FitConfig
     neural_network_seed::Xoshiro = Xoshiro(1234)
     return_surrogate::Bool = false
     # Maximum epochs; the fit stops earlier once validation stalls.
-    n_epochs::Int = 20_000
+    n_epochs::Int = 100_000
     # Epochs without validation improvement before stopping.
     patience::Int = 100
     validation_seed::Xoshiro = Xoshiro(1234)
