@@ -108,6 +108,6 @@ Example(;
     designs,
     y_factory=power_t,
     sobol=config -> SobolConfig(config),
-    sbatch="--mem=8G --time=00:30:00",
+    sbatch="--mem=5G --time=00:10:00",
     precision=PrecisionSettings(budget_m0=budget_base_n),
 )
