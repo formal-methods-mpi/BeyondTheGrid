@@ -32,7 +32,7 @@ Base.@kwdef struct FitSparseGPConfig <: FitConfig
     kernel_functions::Vector{<:UnionAll} = [KernelFunctions.Matern12Kernel, KernelFunctions.Matern32Kernel, KernelFunctions.Matern52Kernel]
     return_surrogate::Bool = false
     maxiter::Int = 10_000
-    n_inducing::Int = 256
+    n_inducing::Int = 768
     inducing_seed::Xoshiro = Xoshiro(4321)
     noise_model::Symbol = :known_plus_nugget
     show_trace::Bool = false # Print Optim iteration trace and final summary for each start.

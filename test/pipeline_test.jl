@@ -197,7 +197,7 @@ end
     @test noisy[2].kernel_functions == [Matern52Kernel]
     # An example with other GPs swaps only the GPs.
     sparse = FitSparseGPConfig()
-    @test (sparse.n_hyperparameter_starts, sparse.n_inducing, sparse.noise_model) == (3, 256, :known_plus_nugget)
+    @test (sparse.n_hyperparameter_starts, sparse.n_inducing, sparse.noise_model) == (3, 768, :known_plus_nugget)
     @test sparse.kernel_functions == gp.kernel_functions
     swapped = default_fit_configs(small_training_data(); gps=[sparse])
     @test length(swapped) == 3 && swapped[1] === sparse

@@ -112,10 +112,6 @@ Example(;
     y_factory=sobol_g_star,
     fit_configs,
     sobol=config -> SobolConfig(config),
-    ## At the largest size, three sparse GP fits of 78,125 points run side by side: with Zygote's
-    ## gradient they peaked at 63.6 GB and ran past 23:30 (pilot, December 2026). 78G is the most
-    ## that fits two tasks on the smallest nodes of the long partition. The hand-written
-    ## gradient (sparse_gp.jl) needs less of both: lower these from the pilot's benchmark.
     sbatch=m -> m == max_training_size ? "--partition=long --mem=78G --time=3-00:00:00" : "--mem=24G --time=23:30:00",
     ## The full key: "Matern52Kernel_" would also match the homoscedastic check, Matern52Kernel_sparse.
     precision=PrecisionSettings(budget_m0=budget_base_n, surrogate="Matern52Kernel_sparse_het"),

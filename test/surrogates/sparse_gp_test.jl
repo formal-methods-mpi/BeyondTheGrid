@@ -385,7 +385,7 @@ end
 
 @testset "gradient=:analytic matches entry by entry on Sobol's own data, at the start and after the fit" begin
     ## The smallest Sobol training set (3^7 = 2187 points), built as step 2 builds it, with the
-    ## study's 256 inducing points, known noise and primary kernel.
+    ## study's 768 inducing points, known noise and primary kernel.
     examples_dir = joinpath(@__DIR__, "..", "..", "slurm", "julia_scripts", "examples")
     example = load_example(joinpath(examples_dir, "SobolExample.jl"))
     config = only(c for (c, _) in Base.invokelatest(example.designs) if c.design_tag == :graded_noisy)
