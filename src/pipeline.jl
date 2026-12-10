@@ -529,39 +529,55 @@ function default_fit_configs(training_data::SimulationData; gps::Vector{<:FitCon
     return FitConfig[gps..., FitXGBoostConfig(), FitNeuralNetConfig()]
 end
 
-"""
-    summarize_benchmark(root) -> String
+## Slurm durations ([D-]HH:MM:SS) in hours, and memory sizes (e.g. 512K, 16G) in GB: 0 for an
+## empty one, as of a task too short for Slurm to sample its memory.
+function slurm_hours(s)
+    days, clock = occursin('-', s) ? split(s, '-') : ("0", s)
+    seconds = foldl((total, part) -> 60total + parse(Float64, part), split(clock, ':'); init=0.0)
+    return parse(Int, days) * 24 + seconds / 3600
+end
+function slurm_gb(s)
+    m = match(r"^([\d.]+)([KMGT]?)", s)
+    m === nothing && return 0.0
+    return parse(Float64, m[1]) * Dict("" => 1024.0^-3, "K" => 1024.0^-2, "M" => 1 / 1024, "G" => 1.0, "T" => 1024.0)[m[2]]
+end
 
-What the jobs under `root/results_large/` cost, written to `root/results_summary/benchmark.csv`,
-which it returns: one row per job and surrogate, with the job's position in the job list
-(`array_index`, its step 2 array task), its design cell, its training points `n_train`,
-whether the surrogate's fit `converged` (1 or 0), and the seconds its fit and its Sobol
-estimation took (`fit_seconds`, `sobol_seconds`; `missing` for a failed fit or without Sobol
-indices). It reads no test error, so a pilot can be judged without seeing a result. Also
-writes `benchmark_tasks.csv`, every job of the list with its design cell, so that a task that
-failed before saving a result can still be named, and, for an example with prebuilt test sets,
+"""
+    summarize_benchmark(root, sacct) -> String
+
+What the jobs under `root/results_large/` cost, pooled over DOEs, without reading a test error.
+Writes to `root/results_summary/`, per design and size (`n_per_dim`), `benchmark_tasks.csv` (from
+`sacct`, the lines of Slurm's accounting that 5_benchmark.sh passes) and, also per surrogate,
+`benchmark.csv`, whose path it returns. For an example with prebuilt test sets, also
 `benchmark_step0.csv`: the wall seconds, threads and peak memory of each saved step 0 task.
 """
-function summarize_benchmark(root::AbstractString)
+function summarize_benchmark(root::AbstractString, sacct)
     jobs, configs = JLD2.load(joinpath(root, "jobs", "all_jobs.jld2"), "jobs", "configs")
     summary_dir = mkpath(joinpath(root, "results_summary"))
-    CSV.write(joinpath(summary_dir, "benchmark_tasks.csv"), DataFrame(
-        [(; array_index=i, design_tag=configs[job.config_id].design_tag, DOE=job.DOE, n_per_dim=job.dim_size,
-            n_points=job.dim_size^fieldcount(typeof(configs[job.config_id].lower_bounds)),
-            n_emp=something(job.n_emp, missing)) for (i, job) in enumerate(jobs)]))
-    array_index = Dict((job.config_id, job.job_id) => i for (i, job) in enumerate(jobs))
-    rows = NamedTuple[]
+    # The tables name no task either: the order of the job list would give its DOE away.
+    condition(job) = (design_tag=configs[job.config_id].design_tag, n_per_dim=job.dim_size)
+
+    tasks = [(; condition(job)..., completed=false, hours=0.0, gb=0.0) for job in jobs]
+    for line in eachline(sacct)
+        id, state, elapsed, max_rss = split(line, '|')
+        task = match(r"^\d+_(\d+)(\.batch)?$", id)
+        task === nothing && continue   # a task that never started, or another step than .batch
+        i = parse(Int, task[1])
+        # The line of the .batch step carries MaxRSS.
+        tasks[i] = task[2] === nothing ? (; tasks[i]..., completed=(state == "COMPLETED"), hours=slurm_hours(elapsed)) :
+                                         (; tasks[i]..., gb=slurm_gb(max_rss))
+    end
+    CSV.write(joinpath(summary_dir, "benchmark_tasks.csv"),
+        combine(groupby(DataFrame(tasks), [:design_tag, :n_per_dim]; sort=true), nrow => :tasks,
+            :completed => count => :completed, :hours => maximum => :max_hours, :gb => maximum => :max_gb))
+
+    fits = NamedTuple[]
     for dir in readdir(joinpath(root, "results_large"); join=true), file in readdir(dir; join=true)
         result = JLD2.load(file)
-        training_data, fit_results = result["training_data_point"], result["fit_results"]
-        job = training_data.job
-        for (key, fit) in fit_results
+        for (key, fit) in result["fit_results"]
             timed = fit isa SurrogateEvaluation
-            push!(rows, (; design_tag=replace(basename(dir), r"^jobs_" => "", r"_results$" => ""),
-                array_index=array_index[(job.config_id, job.job_id)], DOE=job.DOE, n_per_dim=job.dim_size,
-                run=job.run, n_train=length(training_data.X), surrogate=surrogate_name(key),
-                converged=Int(timed && fit.converged),
-                fit_seconds=timed ? fit.fit_seconds : missing,
+            push!(fits, (; condition(result["training_data_point"].job)..., surrogate=surrogate_name(key),
+                converged=timed && fit.converged, fit_seconds=timed ? fit.fit_seconds : missing,
                 sobol_seconds=timed ? something(fit.sobol_seconds, missing) : missing))
         end
     end
@@ -576,8 +592,11 @@ function summarize_benchmark(root::AbstractString)
     end
     isempty(step_0) || CSV.write(joinpath(summary_dir, "benchmark_step0.csv"), DataFrame(step_0))
 
+    longest(seconds) = all(ismissing, seconds) ? missing : maximum(skipmissing(seconds))
     file = joinpath(summary_dir, "benchmark.csv")
-    CSV.write(file, sort!(DataFrame(rows), [:design_tag, :array_index, :surrogate]))
+    CSV.write(file, combine(groupby(DataFrame(fits), [:design_tag, :n_per_dim, :surrogate]; sort=true), nrow => :fits,
+        :converged => (c -> count(!, c)) => :not_converged, :fit_seconds => longest => :max_fit_seconds,
+        :sobol_seconds => longest => :max_sobol_seconds))
     return file
 end
 

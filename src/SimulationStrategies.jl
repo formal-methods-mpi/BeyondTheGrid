@@ -76,7 +76,7 @@ export tabulate_evaluations, sobol_result_rows
 export summarize_runs, summarize_sobol_runs, summarize_ratio_runs, summarize_difference_runs
 export PrecisionSettings
 
-export pilot, summarize_benchmark
+export pilot, summarize_benchmark, slurm_hours, slurm_gb
 export datadir, Example, load_example, PrebuiltTestSet, build_prebuilt_test_set, build_sobol_reference, prepare_jobs, job_y_function, anova_sobol_rows, true_sobol_indices
 export default_fit_configs
 export write_design, write_job_list, run_job, summarize_results, next_batch

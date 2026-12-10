@@ -126,7 +126,8 @@ data. `slurm/julia_scripts/examples/<Name>Pilot.jl` is the pilot of `<Name>Examp
 (`pilot`): every design once, with fixed seeds of its own (`PILOT_SEED`), so it keeps them
 when the study's seeds are drawn, its config ids differ, and it
 writes to its own folder `data/<Name>Pilot/`. It is blind: its job files keep only fit times and
-convergence, no test error or Sobol estimate. It runs through the same steps as any example
+convergence, no test error or Sobol estimate, and the benchmark's tables pool the jobs over
+DOEs. It runs through the same steps as any example
 (step 0 first, if it has prebuilt test sets, its `sobol` part too), with the benchmark in place
 of step 3. The benchmark also reports what step 0 cost:
 

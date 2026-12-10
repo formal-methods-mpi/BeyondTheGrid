@@ -143,15 +143,30 @@ end
         @test SimulationStrategies.JLD2.load(rerun, "fit_results")[Matern52Kernel].diff ==
               result["fit_results"][Matern52Kernel].diff
 
-        # The benchmark: one row per job and surrogate with its times, and no test error.
-        benchmark = SimulationStrategies._read_table(summarize_benchmark(root))
-        @test benchmark.array_index == 1:n && all(benchmark.fit_seconds .> 0) && all(ismissing, benchmark.sobol_seconds)
-        @test all(benchmark.surrogate .== :Matern52Kernel)
-        @test benchmark.converged[4] == result["fit_results"][Matern52Kernel].converged
-        @test benchmark.n_train[4] == length(result["training_data_point"].X)
-        @test isempty(intersect(names(benchmark), ["RMSE", "value", "metric"]))
+        # The benchmark: one row per design, size and surrogate, pooled over the three DOEs. No
+        # column holds a test error, a DOE or a task's index, which would give its DOE away.
+        sacct = """
+            7_1|COMPLETED|00:01:30|
+            7_1.batch|COMPLETED|00:01:30|512M
+            7_2|TIMEOUT|1-00:30:00|
+            7_2.batch|CANCELLED|1-00:30:01|2097152K
+            7_2.extern|COMPLETED|1-00:30:00|0
+            7_4|COMPLETED|00:00:36|
+            7_4.batch|COMPLETED|00:00:36|
+            7_[5-9]|PENDING|00:00:00|
+            """
+        benchmark = SimulationStrategies._read_table(summarize_benchmark(root, IOBuffer(sacct)))
+        @test names(benchmark) == ["design_tag", "n_per_dim", "surrogate", "fits", "not_converged", "max_fit_seconds", "max_sobol_seconds"]
+        @test benchmark.design_tag == ["budget_100", "budget_100", "cell_2"] && benchmark.n_per_dim == [2, 3, 2]
+        @test all(benchmark.surrogate .== :Matern52Kernel) && all(benchmark.fits .== 3)
+        fits_of_size_3 = [SimulationStrategies.JLD2.load(file, "fit_results")[Matern52Kernel] for file in files[4:6]]
+        @test benchmark.not_converged[2] == count(fit -> !fit.converged, fits_of_size_3)
+        @test benchmark.max_fit_seconds[2] == maximum(fit.fit_seconds for fit in fits_of_size_3)
+        @test all(ismissing, benchmark.max_sobol_seconds)
         tasks = SimulationStrategies._read_table(joinpath(root, "results_summary", "benchmark_tasks.csv"))
-        @test tasks.array_index == 1:n && tasks.n_points[4] == length(result["training_data_point"].X)
+        @test names(tasks) == ["design_tag", "n_per_dim", "tasks", "completed", "max_hours", "max_gb"]
+        @test tasks.tasks == [3, 3, 3] && tasks.completed == [1, 1, 0]
+        @test tasks.max_hours == [24.5, 0.01, 0] && tasks.max_gb == [2, 0, 0]
 
         summary_dir = summarize_results(root)
         # No SobolConfig, so no sobol.csv. benchmark.csv is summarize_benchmark's, from above.
@@ -335,7 +350,7 @@ end
         jobs = SimulationStrategies.JLD2.load(joinpath(root, "jobs", "all_jobs.jld2"), "jobs")
         @test isfile(run_job(root, findfirst(j -> j.run == 2, jobs), example))
         # The benchmark reports what each step 0 task cost.
-        step_0 = SimulationStrategies._read_table(joinpath(dirname(summarize_benchmark(root)), "benchmark_step0.csv"))
+        step_0 = SimulationStrategies._read_table(joinpath(dirname(summarize_benchmark(root, IOBuffer())), "benchmark_step0.csv"))
         @test step_0.file == basename.(files) && all(==("test set"), step_0.step)
         @test all(step_0.seconds .> 0) && all(step_0.threads .== Threads.nthreads()) && all(step_0.peak_gb .> 0)
 
@@ -505,7 +520,7 @@ end
         fit = SimulationStrategies.JLD2.load(run_job(root, 1, example), "fit_results")[Matern52Kernel]
         @test isempty(fit.diff) && fit.pred_sd === nothing && fit.sobol === nothing && fit.surrogate_obj === nothing
         @test fit.fit_seconds > 0 && fit.sobol_seconds > 0
-        @test only(SimulationStrategies._read_table(summarize_benchmark(root)).converged) == fit.converged
+        @test only(SimulationStrategies._read_table(summarize_benchmark(root, IOBuffer())).not_converged) == !fit.converged
     end
 end
 

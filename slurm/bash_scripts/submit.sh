@@ -65,7 +65,7 @@ if [ -n "${BENCHMARK}" ]; then
   dependency="afterany:$(IFS=:; echo "${job_ids[*]}")"
   id=$(sbatch --parsable --dependency="${dependency}" slurm/bash_scripts/5_benchmark.sh "${EXAMPLE}" "$(IFS=,; echo "${job_ids[*]}")")
   echo "Submitted the benchmark as job ${id%%;*}, to start after ${dependency}."
-  echo "Its tables: data/${EXAMPLE}/results_summary/benchmark.csv and benchmark_slurm.csv"
+  echo "Its tables: data/${EXAMPLE}/results_summary/benchmark.csv and benchmark_tasks.csv"
   exit 0
 fi
 
