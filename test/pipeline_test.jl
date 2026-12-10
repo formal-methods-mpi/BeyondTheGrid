@@ -45,6 +45,29 @@ end
     end
 end
 
+@testset "step 2 gets a CPU per GP fit: 4 with known noise, 3 without" begin
+    noisy = StudyConfig(cell(2); design_tag=:noisy, y_kind=:simulated)
+    unreported = StudyConfig(noisy; design_tag=:unreported, y_kwargs=(known_noise=false,))
+    for config in (cell(2), noisy, unreported)
+        ## The rule against the fits run_job would make of the design's data.
+        job = first(build_job_list(config))
+        training_data = build_training_data_per_job(job, config, job_y_function(power_t, job, config))
+        n_gps = sum(length(c.kernel_functions) for c in default_fit_configs(training_data) if c isa FitGPConfig)
+        @test SimulationStrategies.step2_flags(Returns("--mem=1G"), 2, config) == "--mem=1G --cpus-per-task=$n_gps"
+        @test SimulationStrategies.step2_flags(Returns(""), 2, config) == "--cpus-per-task=$n_gps"
+    end
+    mktempdir() do root
+        commands = mktemp() do path, io
+            redirect_stdout(() -> write_job_list(root, [cell(2), noisy, unreported]; runs=1:1), io)
+            flush(io)
+            readlines(path)
+        end
+        @test length(commands) == 2
+        @test startswith(commands[1], "sbatch --cpus-per-task=3 ") && occursin("--array=1-3,7-9%50 ", commands[1])
+        @test startswith(commands[2], "sbatch --cpus-per-task=4 ") && occursin("--array=4-6%50 ", commands[2])
+    end
+end
+
 @testset "run_job fits each GP kernel on its own, as the whole family would" begin
     set_single_blas_thread!()
     mktempdir() do root

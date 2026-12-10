@@ -25,7 +25,8 @@ one, and the steps work in `datadir("<name>")`. `designs()` returns `config => t
 builds. `y_factory(y_kind; kwargs...)` makes the training y-function, `fit_configs(training_data)`
 the surrogates and `sobol(config)` a `SobolConfig` or `nothing`. `sbatch` holds the `--mem` and
 `--time` flags of step 2: one string, or a function of a job's training size `m` (levels per
-factor) that returns them. `precision` is the stopping rule. Only `pilot` sets `blind`.
+factor) that returns them; the CPUs follow from the design (`step2_flags`). `precision` is the
+stopping rule. Only `pilot` sets `blind`.
 """
 struct Example
     designs::Function
@@ -333,9 +334,8 @@ end
 
 Save the jobs of all designs in `configs` as one array to `jobs/all_jobs.jld2` (a job's
 position is its step 2 array index), and print the `sbatch` commands of step 2 for the jobs
-of `runs`, the first batch, each with the flags `sbatch(m)` of its training size `m`. Returns
-the number of jobs. Throws if two designs share a `design_tag`, since they would write the same
-config file.
+of `runs`, the first batch, each with its `step2_flags`. Returns the number of jobs. Throws if
+two designs share a `design_tag`, since they would write the same config file.
 """
 function write_job_list(root::AbstractString, configs::AbstractVector{StudyConfig};
                         runs, sbatch::Function=Returns(""),
@@ -345,7 +345,8 @@ function write_job_list(root::AbstractString, configs::AbstractVector{StudyConfi
 
     jobs = reduce(vcat, build_job_list.(configs); init=SimulationJob[])
     jobs_dir = mkpath(joinpath(root, "jobs"))
-    JLD2.jldsave(joinpath(jobs_dir, "all_jobs.jld2"); jobs, configs=Dict(config.id => config for config in configs))
+    configs_by_id = Dict(config.id => config for config in configs)
+    JLD2.jldsave(joinpath(jobs_dir, "all_jobs.jld2"); jobs, configs=configs_by_id)
     n = length(jobs)
 
     indices = [i for (i, job) in enumerate(jobs) if job.run in runs]
@@ -353,9 +354,20 @@ function write_job_list(root::AbstractString, configs::AbstractVector{StudyConfi
           "Submit them as step 2 from the repo root with:"
     # Plain lines, so they copy without the log's frame.
     foreach(println, batch_commands(indices, "slurm/bash_scripts/2_run_jobs.sh $(basename(root))";
-        sbatch_flags=i -> sbatch(jobs[i].dim_size), max_running))
+        sbatch_flags=i -> step2_flags(sbatch, jobs[i].dim_size, configs_by_id[jobs[i].config_id]), max_running))
     return n
 end
+
+## The Slurm flags of a step 2 job: the example's for its training size `m`, and a CPU per GP
+## fit, so that none waits for another (`run_job` runs one fit per CPU). Every job fits three GP
+## kernels; known noise adds the homoscedastic check (`default_fit_configs`).
+step2_flags(sbatch::Function, m::Integer, config::StudyConfig) =
+    lstrip("$(sbatch(m)) --cpus-per-task=$(reports_noise(config) ? 4 : 3)")
+
+## Whether a design's training data carry their Monte Carlo noise (`known_noise_var`), read from
+## the config alone, as the data do not exist yet in steps 1 and 4.
+reports_noise(config::StudyConfig) =
+    config.y_kind in (:simulated, :adaptive) && get(config.y_kwargs, :known_noise, true)
 
 """
     prepare_jobs(root, example::Example; max_running=DEFAULT_MAX_RUNNING) -> Int
@@ -703,7 +715,7 @@ function next_batch(root::AbstractString, example::Example; max_running::Integer
     if !isempty(indices)
         @info "Next batch: $(length(indices)) jobs. Submit them as step 2 from the repo root with:" n_done n_at_max n_more
         foreach(println, batch_commands(indices, "slurm/bash_scripts/2_run_jobs.sh $(basename(root))";
-            sbatch_flags=i -> example.sbatch(jobs[i].dim_size), max_running))
+            sbatch_flags=i -> step2_flags(example.sbatch, jobs[i].dim_size, configs[jobs[i].config_id]), max_running))
     elseif n_more > 0
         @warn "$n_more cells need more runs, but every job they need has a result: some lack a fit of the " *
               "surrogate \"$(example.precision.surrogate)\". Check those jobs' files." n_done n_at_max

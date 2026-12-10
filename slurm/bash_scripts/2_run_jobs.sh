@@ -6,7 +6,8 @@
 # in src/precision.jl.
 
 #SBATCH --ntasks=1
-# Three fits at a time, out of one per GP kernel, XGBoost and the net (run_job in src/pipeline.jl)
+# One fit per CPU, out of one per GP kernel, XGBoost and the net (run_job in src/pipeline.jl).
+# The commands of steps 1 and 4 ask for 4 where known noise adds a fourth GP (step2_flags there).
 #SBATCH --cpus-per-task=3
 # The largest limits any example needs; pass the example's own on submission.
 #SBATCH --mem=32G
