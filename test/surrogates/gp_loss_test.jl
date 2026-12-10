@@ -65,6 +65,18 @@ end
 end
 
 
+@testset "best_start picks the lowest finite fit, and a failed start throws its own error" begin
+    starts = [KernelHyperparameters(1.0, [1.0], noise) for noise in (0.1, 0.2, 0.3)]
+    best(fit) = SimulationStrategies.best_start(start -> fit(findfirst(==(start), starts)), starts, Matern52Kernel)
+
+    i, results = best(k -> (; fmin=(Inf, 0.2, 0.3)[k]))
+    @test i == 2 && [r.fmin for r in results] == [Inf, 0.2, 0.3]
+    @test_throws SimulationStrategies.FitFailure best(k -> (; fmin=Inf))
+    # Not the task's TaskFailedException: evaluation_or_failure goes by the type.
+    @test_throws PosDefException best(k -> k == 2 ? throw(PosDefException(1)) : (; fmin=1.0))
+end
+
+
 @testset "find_hyperparameters warns, and reports, when the chosen run does not converge" begin
     set_single_blas_thread!()
 

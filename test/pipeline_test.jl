@@ -1,5 +1,5 @@
 @isdefined(ttest_config) || include("test_helpers.jl")
-using SimulationStrategies: compute_sobol_indices, anova_sobol_indices
+using SimulationStrategies: compute_sobol_indices, anova_sobol_indices, Distributed
 
 # Small analytical designs of one size each; they draw the same test points (same box, seed
 # and test-set size). Each run draws its own test set of the analytical power (`cell_example`).
@@ -31,11 +31,11 @@ cells_truth(y_function) = (x; rng) -> (cells=y_function(x; rng),)
 end
 
 @testset "step 2's sbatch flags can depend on the training size" begin
-    @test Example(; designs=() -> [], y_factory=power_t, sbatch="--mem=1G").sbatch(5) == "--mem=1G"
-    @test Example(; designs=() -> [], y_factory=power_t, sbatch=m -> "--mem=$(m)G").sbatch(5) == "--mem=5G"
+    @test Example(; designs=() -> [], y_factory=power_t, sbatch="--mem=1G").sbatch(5, 3) == "--mem=1G"
+    @test Example(; designs=() -> [], y_factory=power_t, sbatch=(m, _) -> "--mem=$(m)G").sbatch(5, 3) == "--mem=5G"
     mktempdir() do root
         commands = mktemp() do path, io
-            redirect_stdout(() -> write_job_list(root, [cell(3), cell(2)]; runs=1:1, sbatch=m -> "--mem=$(m)G"), io)
+            redirect_stdout(() -> write_job_list(root, [cell(3), cell(2)]; runs=1:1, sbatch=(m, _) -> "--mem=$(m)G"), io)
             flush(io)
             readlines(path)
         end
@@ -68,7 +68,7 @@ end
     end
 end
 
-@testset "an example's own --cpus-per-task stands, and run_job gives a single fit all of them" begin
+@testset "CPUs beyond one per GP fit run its optimizer starts in parallel, with the same result" begin
     @test SimulationStrategies.step2_flags(Returns("--cpus-per-task=8 --mem=1G"), 2, cell(2)) == "--cpus-per-task=8 --mem=1G"
 
     set_single_blas_thread!()
@@ -76,15 +76,16 @@ end
         config = cell(2)
         write_design(root, config)
         write_job_list(root, [config]; runs=1:1)
-        threads() = LinearAlgebra.BLAS.get_num_threads()
-        fit(n_cpus) = withenv(() -> SimulationStrategies.JLD2.load(run_job(root, 1, cell_example(config)), "fit_results"),
-            "SLURM_CPUS_PER_TASK" => n_cpus)[Matern52Kernel]
-        one, used_by_one = fit("1"), threads()
-        two, used_by_two = fit("2"), threads()
-        @test (used_by_one, used_by_two) == (1, 2)
-        @test two.diff ≈ one.diff
+        example = Example(; designs=() -> [config => power_t(:analytical)], y_factory=power_t,
+            fit_configs=training_data -> FitConfig[FitGPConfig(kernel_functions=[Matern52Kernel], n_hyperparameter_starts=3)])
+        fit(n_cpus) = withenv(() -> SimulationStrategies.JLD2.load(run_job(root, 1, example), "fit_results"),
+            "SLURM_CPUS_PER_TASK" => n_cpus)[:Matern52Kernel_het]
+        one, three = fit("1"), fit("3")
+        worker = only(Distributed.workers())
+        @test worker != 1 && Distributed.remotecall_fetch(Threads.nthreads, worker) == 3
+        Distributed.rmprocs(worker)
+        @test three.diff == one.diff
     end
-    set_single_blas_thread!()
 end
 
 @testset "run_job fits each GP kernel on its own, as the whole family would" begin
@@ -523,6 +524,11 @@ end
     # Step 4 decides on the heteroscedastic sparse fit alone; a prefix matching both would throw.
     keys = [gp_result_key(fit, Matern52Kernel) for fit in noisy[1:2]]
     @test count(key -> startswith(String(key), example.precision.surrogate), keys) == 1
+    # At the largest size, every GP fit has a CPU per optimizer start.
+    cpus(config, m) = parse(Int, match(r"--cpus-per-task=(\d+)", SimulationStrategies.step2_flags(example.sbatch, m, config))[1])
+    for (config, _) in designs
+        @test cpus(config, 5) == 3 * cpus(config, 4) && cpus(config, 4) in (3, 4)
+    end
 end
 
 @testset "SobolExactExample refits the study's own graded jobs with the exact GP" begin
@@ -554,7 +560,7 @@ end
     sparse = first(Base.invokelatest(study.fit_configs, small_training_data()))
     @test (fit.n_hyperparameter_starts, fit.noise_model) == (sparse.n_hyperparameter_starts, sparse.noise_model) == (3, :known_plus_nugget)
     @test startswith(String(gp_result_key(fit, Matern52Kernel)), exact.precision.surrogate)
-    @test occursin("--cpus-per-task=2 ", exact.sbatch(4)) && occursin("--cpus-per-task=1 ", exact.sbatch(3))
+    @test occursin("--cpus-per-task=3 ", exact.sbatch(4, 1)) && occursin("--cpus-per-task=1 ", exact.sbatch(3, 1))
 end
 
 @testset "CorrelationExample scores every design on prebuilt test sets of its points, one per run" begin

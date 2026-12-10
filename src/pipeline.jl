@@ -25,8 +25,8 @@ one, and the steps work in `datadir("<name>")`. `designs()` returns `config => t
 builds. `y_factory(y_kind; kwargs...)` makes the training y-function, `fit_configs(training_data)`
 the surrogates and `sobol(config)` a `SobolConfig` or `nothing`. `sbatch` holds the `--mem` and
 `--time` flags of step 2: one string, or a function of a job's training size `m` (levels per
-factor) that returns them; the CPUs follow from the design (`step2_flags`), unless the flags set
-them. `precision` is the stopping rule. Only `pilot` sets `blind`.
+factor) and number of GP fits that returns them; the CPUs follow from the latter (`step2_flags`),
+unless the flags set them. `precision` is the stopping rule. Only `pilot` sets `blind`.
 """
 struct Example
     designs::Function
@@ -363,9 +363,10 @@ end
 ## per CPU). Every job fits three GP kernels; known noise adds the homoscedastic check
 ## (`default_fit_configs`).
 function step2_flags(sbatch::Function, m::Integer, config::StudyConfig)
-    flags = sbatch(m)
+    n_gps = reports_noise(config) ? 4 : 3
+    flags = sbatch(m, n_gps)
     occursin("--cpus-per-task", flags) && return String(flags)
-    return String(lstrip("$flags --cpus-per-task=$(reports_noise(config) ? 4 : 3)"))
+    return String(lstrip("$flags --cpus-per-task=$n_gps"))
 end
 
 ## Whether a design's training data carry their Monte Carlo noise (`known_noise_var`), read from
@@ -415,8 +416,8 @@ Step 2: simulate the training data of job `array_task_id`, fit the surrogates of
 `example.fit_configs`, score them on the test set of the job's run (`example_test_set`), and save
 the evaluations to `results_large/jobs_<tag>_results/job_<id>.jld2`, which it returns. The fits run
 in parallel, one per CPU (`SLURM_CPUS_PER_TASK`, 1 outside Slurm) and the GPs first, so that each GP
-has a CPU of its own (`step2_flags`) and XGBoost and the net take the first ones to free up; a job
-with a single fit gives it all CPUs as BLAS threads.
+has a CPU of its own (`step2_flags`) and XGBoost and the net take the first ones to free up; CPUs
+beyond one per GP run each GP's optimizer starts in parallel (`best_start`).
 """
 function run_job(root::AbstractString, array_task_id::Integer, example::Example)
     jobs_dir = joinpath(root, "jobs")
@@ -433,13 +434,13 @@ function run_job(root::AbstractString, array_task_id::Integer, example::Example)
         [c] for c in example.fit_configs(training_data)])
     sobol_config = example.sobol(config)
 
-    # Single-threaded BLAS in every process: the parallelism is one process per fit. Only a job
-    # with a single fit has CPUs to spare for threads (SobolExactExample).
+    # Single-threaded BLAS in every process: BLAS threads speed a fit up less than parallel starts
+    # do, and their rounding changes the sparse fits slightly.
+    LinearAlgebra.BLAS.set_num_threads(1)
     n_cpus = parse(Int, get(ENV, "SLURM_CPUS_PER_TASK", "1"))
-    LinearAlgebra.BLAS.set_num_threads(length(fits) == 1 ? n_cpus : 1)
-    n_workers = min(length(fits), n_cpus)
-    if n_workers > 1
-        Distributed.addprocs(n_workers; exeflags=`--threads=1`)
+    if n_cpus > 1
+        n_workers = min(n_cpus, count(c -> hasfield(typeof(c), :kernel_functions), fits))
+        Distributed.addprocs(n_workers; exeflags=`--threads=$(n_cpus ÷ n_workers)`)
         # Not `@everywhere using`: that is a syntax error inside a function.
         Distributed.remotecall_eval(Main, Distributed.workers(),
             :(using SimulationStrategies; SimulationStrategies.LinearAlgebra.BLAS.set_num_threads(1)))

@@ -54,10 +54,15 @@ function check_gp_training_data(xs::Vector{SVector{N,Float64}}, y::AbstractVecto
 end
 
 # The multi-start, shared by the exact and the sparse GP: fit from every start
-# (`fit_from(start) -> (; fmin, ...)`), and return the index of the lowest finite `fmin` (the
-# first on a tie) with every result.
+# (`fit_from(start) -> (; fmin, ...)`), one thread each, and return the index of the lowest finite
+# `fmin` (the first on a tie) with every result. A failed start throws its own error, not the
+# task's, since `evaluation_or_failure` goes by its type.
 function best_start(fit_from, starts::Vector{KernelHyperparameters}, ::Type{K}) where {K<:KernelFunctions.Kernel}
-    results = map(fit_from, starts)
+    tasks = [Threads.@spawn(fit_from(start)) for start in starts]
+    foreach(task -> wait(task; throw=false), tasks)
+    failed = findfirst(istaskfailed, tasks)
+    failed === nothing || throw(tasks[failed].exception)
+    results = fetch.(tasks)
     finite = findall(r -> isfinite(r.fmin), results)
     isempty(finite) && throw(FitFailure("No finite GP hyperparameter optimization result found for kernel $(K)."))
     return finite[argmin([results[j].fmin for j in finite])], results

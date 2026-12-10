@@ -112,7 +112,10 @@ Example(;
     y_factory=sobol_g_star,
     fit_configs,
     sobol=config -> SobolConfig(config),
-    sbatch=m -> m == max_training_size ? "--partition=long --mem=78G --time=3-00:00:00" : "--mem=24G --time=23:30:00",
+    ## At the largest size, a CPU per optimizer start
+    sbatch=(m, n_gps) -> m == max_training_size ?
+        "--partition=long --cpus-per-task=$(n_gps * FitSparseGPConfig().n_hyperparameter_starts) --mem=$(30n_gps)G --time=3-00:00:00" :
+        "--mem=24G --time=23:30:00",
     ## The full key: "Matern52Kernel_" would also match the homoscedastic check, Matern52Kernel_sparse.
     precision=PrecisionSettings(budget_m0=budget_base_n, surrogate="Matern52Kernel_sparse_het"),
 )
