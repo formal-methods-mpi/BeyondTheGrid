@@ -5,10 +5,11 @@
 
 using SimulationStrategies, Random
 
-## Sizes every design shares --------------------------------------------------------------
+## Sizes ----------------------------------------------------------------------------------
 min_training_size = 3   # G*(0) = G*(1), so a grid with only the two bounds sees a constant surface
 max_training_size = 5   # with 7 factors, 5^7 = 78125 training points: only the sparse GP fits that
-n_per_dim_range = min_training_size:max_training_size
+n_per_dim_range = min_training_size:max_training_size   # the graded preset, budget designs included
+n_per_dim_range_other = min_training_size:4             # the other presets, to save computing time
 n_emp = 50              # Monte Carlo replications per training point of the :simulated designs
 noise_ratio = 0.5       # per-replication noise sd, in units of the function's sd
 n_training_runs = 200   # R_max; the stopping rule (PrecisionSettings) decides how many of them run
@@ -38,7 +39,7 @@ function standard_design(preset, version, y_kind)
     design_tag = Symbol(preset, :_, version)
     a = SOBOL_G_A_PRESETS[preset]
     return StudyConfig(
-        n_per_dim=n_per_dim_range,
+        n_per_dim=(preset === :graded ? n_per_dim_range : n_per_dim_range_other),
         n_training_runs=n_training_runs,
         n_emp=(y_kind === :simulated ? n_emp : nothing),
         n_test_points=n_test_points,
@@ -97,8 +98,11 @@ designs() = [config => truth(config) for config in [standard_designs; budget_des
 ## The sparse GP in place of the exact ones, which cannot fit up to 78125 training points. A
 ## small training set takes fewer inducing points than the default. With known noise, the
 ## homoscedastic Matérn-5/2 joins as the noise model's robustness check, as in default_fit_configs.
+## At max_training_size, the primary Matérn-5/2 is the only GP, to save computing time.
 function fit_configs(training_data)
     n_inducing = min(length(training_data.X) - 1, FitSparseGPConfig().n_inducing)
+    training_data.job.dim_size == max_training_size && return default_fit_configs(training_data;
+        gps=[FitSparseGPConfig(; n_inducing, kernel_functions=[Matern52Kernel])])
     gps = FitConfig[FitSparseGPConfig(; n_inducing)]
     SimulationStrategies.known_noise_var(training_data.Y) === nothing ||
         push!(gps, FitSparseGPConfig(; n_inducing, noise_model=:homoscedastic, kernel_functions=[Matern52Kernel]))
@@ -112,10 +116,9 @@ Example(;
     y_factory=sobol_g_star,
     fit_configs,
     sobol=config -> SobolConfig(config),
-    ## At the largest size, a CPU per optimizer start
-    sbatch=(m, n_gps) -> m == max_training_size ?
-        "--partition=long --cpus-per-task=$(n_gps * FitSparseGPConfig().n_hyperparameter_starts) --mem=$(30n_gps)G --time=3-00:00:00" :
-        "--mem=24G --time=23:30:00",
+    ## At the largest size, a CPU per optimizer start of the only GP.
+    sbatch=m -> m == max_training_size ? "--partition=long --cpus-per-task=3 --mem=30G --time=3-00:00:00" :
+                                         "--mem=24G --time=23:30:00",
     ## The full key: "Matern52Kernel_" would also match the homoscedastic check, Matern52Kernel_sparse.
     precision=PrecisionSettings(budget_m0=budget_base_n, surrogate="Matern52Kernel_sparse_het"),
 )

@@ -31,11 +31,11 @@ cells_truth(y_function) = (x; rng) -> (cells=y_function(x; rng),)
 end
 
 @testset "step 2's sbatch flags can depend on the training size" begin
-    @test Example(; designs=() -> [], y_factory=power_t, sbatch="--mem=1G").sbatch(5, 3) == "--mem=1G"
-    @test Example(; designs=() -> [], y_factory=power_t, sbatch=(m, _) -> "--mem=$(m)G").sbatch(5, 3) == "--mem=5G"
+    @test Example(; designs=() -> [], y_factory=power_t, sbatch="--mem=1G").sbatch(5) == "--mem=1G"
+    @test Example(; designs=() -> [], y_factory=power_t, sbatch=m -> "--mem=$(m)G").sbatch(5) == "--mem=5G"
     mktempdir() do root
         commands = mktemp() do path, io
-            redirect_stdout(() -> write_job_list(root, [cell(3), cell(2)]; runs=1:1, sbatch=(m, _) -> "--mem=$(m)G"), io)
+            redirect_stdout(() -> write_job_list(root, [cell(3), cell(2)]; runs=1:1, sbatch=m -> "--mem=$(m)G"), io)
             flush(io)
             readlines(path)
         end
@@ -524,10 +524,19 @@ end
     # Step 4 decides on the heteroscedastic sparse fit alone; a prefix matching both would throw.
     keys = [gp_result_key(fit, Matern52Kernel) for fit in noisy[1:2]]
     @test count(key -> startswith(String(key), example.precision.surrogate), keys) == 1
-    # At the largest size, every GP fit has a CPU per optimizer start.
-    cpus(config, m) = parse(Int, match(r"--cpus-per-task=(\d+)", SimulationStrategies.step2_flags(example.sbatch, m, config))[1])
+
+    # Only the designs with the graded preset reach the largest size, where the primary GP is the
+    # only one, with a CPU per optimizer start.
     for (config, _) in designs
-        @test cpus(config, 5) == 3 * cpus(config, 4) && cpus(config, 4) in (3, 4)
+        graded = config.y_kwargs.a == SOBOL_G_A_PRESETS.graded
+        @test config.n_per_dim == (graded ? (3:5) : (3:4))
+        graded || continue
+        job = only(j for j in build_job_list(config) if j.dim_size == 5 && j.run == 1 && j.DOE == :random)
+        training_data = Base.invokelatest(build_training_data_per_job, job, config, job_y_function(example.y_factory, job, config))
+        gp, others... = Base.invokelatest(example.fit_configs, training_data)
+        @test gp_result_key(gp, only(gp.kernel_functions)) == Symbol(example.precision.surrogate)
+        @test gp.n_inducing == FitSparseGPConfig().n_inducing && typeof.(others) == [FitXGBoostConfig, FitNeuralNetConfig]
+        @test occursin("--cpus-per-task=$(gp.n_hyperparameter_starts) ", SimulationStrategies.step2_flags(example.sbatch, 5, config))
     end
 end
 
@@ -560,7 +569,7 @@ end
     sparse = first(Base.invokelatest(study.fit_configs, small_training_data()))
     @test (fit.n_hyperparameter_starts, fit.noise_model) == (sparse.n_hyperparameter_starts, sparse.noise_model) == (3, :known_plus_nugget)
     @test startswith(String(gp_result_key(fit, Matern52Kernel)), exact.precision.surrogate)
-    @test occursin("--cpus-per-task=3 ", exact.sbatch(4, 1)) && occursin("--cpus-per-task=1 ", exact.sbatch(3, 1))
+    @test occursin("--cpus-per-task=3 ", exact.sbatch(4)) && occursin("--cpus-per-task=1 ", exact.sbatch(3))
 end
 
 @testset "CorrelationExample scores every design on prebuilt test sets of its points, one per run" begin

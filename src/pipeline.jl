@@ -25,8 +25,8 @@ one, and the steps work in `datadir("<name>")`. `designs()` returns `config => t
 builds. `y_factory(y_kind; kwargs...)` makes the training y-function, `fit_configs(training_data)`
 the surrogates and `sobol(config)` a `SobolConfig` or `nothing`. `sbatch` holds the `--mem` and
 `--time` flags of step 2: one string, or a function of a job's training size `m` (levels per
-factor) and number of GP fits that returns them; the CPUs follow from the latter (`step2_flags`),
-unless the flags set them. `precision` is the stopping rule. Only `pilot` sets `blind`.
+factor) that returns them; the CPUs follow from the design (`step2_flags`), unless the flags set
+them. `precision` is the stopping rule. Only `pilot` sets `blind`.
 """
 struct Example
     designs::Function
@@ -360,13 +360,12 @@ end
 
 ## The Slurm flags of a step 2 job: the example's for its training size `m`, and, unless they set
 ## the CPUs themselves, a CPU per GP fit, so that none waits for another (`run_job` runs one fit
-## per CPU). Every job fits three GP kernels; known noise adds the homoscedastic check
+## per CPU). Such a job fits three GP kernels; known noise adds the homoscedastic check
 ## (`default_fit_configs`).
 function step2_flags(sbatch::Function, m::Integer, config::StudyConfig)
-    n_gps = reports_noise(config) ? 4 : 3
-    flags = sbatch(m, n_gps)
+    flags = sbatch(m)
     occursin("--cpus-per-task", flags) && return String(flags)
-    return String(lstrip("$flags --cpus-per-task=$n_gps"))
+    return String(lstrip("$flags --cpus-per-task=$(reports_noise(config) ? 4 : 3)"))
 end
 
 ## Whether a design's training data carry their Monte Carlo noise (`known_noise_var`), read from
