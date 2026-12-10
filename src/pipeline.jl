@@ -25,8 +25,8 @@ one, and the steps work in `datadir("<name>")`. `designs()` returns `config => t
 builds. `y_factory(y_kind; kwargs...)` makes the training y-function, `fit_configs(training_data)`
 the surrogates and `sobol(config)` a `SobolConfig` or `nothing`. `sbatch` holds the `--mem` and
 `--time` flags of step 2: one string, or a function of a job's training size `m` (levels per
-factor) that returns them; the CPUs follow from the design (`step2_flags`). `precision` is the
-stopping rule. Only `pilot` sets `blind`.
+factor) that returns them; the CPUs follow from the design (`step2_flags`), unless the flags set
+them. `precision` is the stopping rule. Only `pilot` sets `blind`.
 """
 struct Example
     designs::Function
@@ -358,11 +358,15 @@ function write_job_list(root::AbstractString, configs::AbstractVector{StudyConfi
     return n
 end
 
-## The Slurm flags of a step 2 job: the example's for its training size `m`, and a CPU per GP
-## fit, so that none waits for another (`run_job` runs one fit per CPU). Every job fits three GP
-## kernels; known noise adds the homoscedastic check (`default_fit_configs`).
-step2_flags(sbatch::Function, m::Integer, config::StudyConfig) =
-    lstrip("$(sbatch(m)) --cpus-per-task=$(reports_noise(config) ? 4 : 3)")
+## The Slurm flags of a step 2 job: the example's for its training size `m`, and, unless they set
+## the CPUs themselves, a CPU per GP fit, so that none waits for another (`run_job` runs one fit
+## per CPU). Every job fits three GP kernels; known noise adds the homoscedastic check
+## (`default_fit_configs`).
+function step2_flags(sbatch::Function, m::Integer, config::StudyConfig)
+    flags = sbatch(m)
+    occursin("--cpus-per-task", flags) && return String(flags)
+    return String(lstrip("$flags --cpus-per-task=$(reports_noise(config) ? 4 : 3)"))
+end
 
 ## Whether a design's training data carry their Monte Carlo noise (`known_noise_var`), read from
 ## the config alone, as the data do not exist yet in steps 1 and 4.
@@ -408,9 +412,10 @@ job_y_function(y_factory::Function, job::SimulationJob, config::StudyConfig) =
     run_job(root, array_task_id, example::Example) -> String
 
 Step 2: simulate the training data of job `array_task_id`, fit the surrogate families of
-`example.fit_configs` (one worker process each, up to `SLURM_CPUS_PER_TASK`, 1 outside Slurm),
-score them on the test set of the job's run (`example_test_set`), and save the evaluations to
-`results_large/jobs_<tag>_results/job_<id>.jld2`, which it returns.
+`example.fit_configs` (one worker process each, up to `SLURM_CPUS_PER_TASK`, 1 outside Slurm; a
+single fit gets all of them as BLAS threads), score them on the test set of the job's run
+(`example_test_set`), and save the evaluations to `results_large/jobs_<tag>_results/job_<id>.jld2`,
+which it returns.
 """
 function run_job(root::AbstractString, array_task_id::Integer, example::Example)
     jobs_dir = joinpath(root, "jobs")
@@ -427,9 +432,11 @@ function run_job(root::AbstractString, array_task_id::Integer, example::Example)
         [c] for c in example.fit_configs(training_data)])
     sobol_config = example.sobol(config)
 
-    # Single-threaded BLAS in every process: the parallelism is one process per fit.
-    LinearAlgebra.BLAS.set_num_threads(1)
-    n_workers = min(length(fits), parse(Int, get(ENV, "SLURM_CPUS_PER_TASK", "1")))
+    # Single-threaded BLAS in every process: the parallelism is one process per fit. Only a job
+    # with a single fit has CPUs to spare for threads (SobolExactExample).
+    n_cpus = parse(Int, get(ENV, "SLURM_CPUS_PER_TASK", "1"))
+    LinearAlgebra.BLAS.set_num_threads(length(fits) == 1 ? n_cpus : 1)
+    n_workers = min(length(fits), n_cpus)
     if n_workers > 1
         Distributed.addprocs(n_workers; exeflags=`--threads=1`)
         # Not `@everywhere using`: that is a syntax error inside a function.

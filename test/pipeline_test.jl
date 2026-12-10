@@ -68,6 +68,25 @@ end
     end
 end
 
+@testset "an example's own --cpus-per-task stands, and run_job gives a single fit all of them" begin
+    @test SimulationStrategies.step2_flags(Returns("--cpus-per-task=8 --mem=1G"), 2, cell(2)) == "--cpus-per-task=8 --mem=1G"
+
+    set_single_blas_thread!()
+    mktempdir() do root
+        config = cell(2)
+        write_design(root, config)
+        write_job_list(root, [config]; runs=1:1)
+        threads() = LinearAlgebra.BLAS.get_num_threads()
+        fit(n_cpus) = withenv(() -> SimulationStrategies.JLD2.load(run_job(root, 1, cell_example(config)), "fit_results"),
+            "SLURM_CPUS_PER_TASK" => n_cpus)[Matern52Kernel]
+        one, used_by_one = fit("1"), threads()
+        two, used_by_two = fit("2"), threads()
+        @test (used_by_one, used_by_two) == (1, 2)
+        @test two.diff ≈ one.diff
+    end
+    set_single_blas_thread!()
+end
+
 @testset "run_job fits each GP kernel on its own, as the whole family would" begin
     set_single_blas_thread!()
     mktempdir() do root
@@ -504,6 +523,37 @@ end
     # Step 4 decides on the heteroscedastic sparse fit alone; a prefix matching both would throw.
     keys = [gp_result_key(fit, Matern52Kernel) for fit in noisy[1:2]]
     @test count(key -> startswith(String(key), example.precision.surrogate), keys) == 1
+end
+
+@testset "SobolExactExample refits the study's own graded jobs with the exact GP" begin
+    study, exact = load_example(example_file("SobolExample")), load_example(example_file("SobolExactExample"))
+    study_designs = Dict(config.design_tag => config for (config, _) in Base.invokelatest(study.designs))
+    designs = Base.invokelatest(exact.designs)
+    @test [config.design_tag for (config, _) in designs] == [:graded_noise_free, :graded_noisy]
+    for (config, _) in designs
+        study_config = study_designs[config.design_tag]
+        @test config.n_per_dim == 3:4 && config.id != study_config.id
+        # The same jobs under the same ids, which seed the training data.
+        cells(c) = [(job.job_id, job.dim_size, job.run, job.DOE, job.n_emp) for job in build_job_list(c)]
+        @test cells(config) == first(cells(study_config), length(cells(config)))
+        # The first and the last run of the smaller size, and the first of the larger one.
+        n = length(config.DOEs) * config.n_training_runs
+        for id in (1, n, n + 1)
+            data(example, c) = (job = build_job_list(c)[id];
+                Base.invokelatest(build_training_data_per_job, job, c, job_y_function(example.y_factory, job, c)))
+            a, b = data(exact, config), data(study, study_config)
+            @test a.X == b.X && outcome.(a.Y) == outcome.(b.Y)
+            @test SimulationStrategies.known_noise_var(a.Y) == SimulationStrategies.known_noise_var(b.Y)
+        end
+        @test SimulationStrategies.test_points(config) == SimulationStrategies.test_points(study_config)
+    end
+
+    # One exact fit with the settings of the other examples' primary GP. Step 4 decides on it.
+    fit = only(Base.invokelatest(exact.fit_configs, small_training_data()))
+    @test fit isa FitGPConfig && fit.kernel_functions == [Matern52Kernel]
+    @test (fit.n_hyperparameter_starts, fit.noise_model) == (FitGPConfig().n_hyperparameter_starts, FitGPConfig().noise_model)
+    @test startswith(String(gp_result_key(fit, Matern52Kernel)), exact.precision.surrogate)
+    @test occursin("--cpus-per-task=8", exact.sbatch(4)) && occursin("--cpus-per-task=1 ", exact.sbatch(3))
 end
 
 @testset "CorrelationExample scores every design on prebuilt test sets of its points, one per run" begin
