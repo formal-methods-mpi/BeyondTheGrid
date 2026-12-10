@@ -356,3 +356,28 @@ end
     g = snr_penalty_gradient(with_offset; noise_offset=offset)
     @test isapprox(g.noise_var * nugget, fd; rtol=1e-4)
 end
+
+@testset "K⁻¹ from potri is as accurate as C \\ I, also for an ill-conditioned K" begin
+    ## The σ2 and noise entries of the gradient depend on K⁻¹ only. Reference: W = ααᵀ − K⁻¹ in
+    ## BigFloat from the same K. Allowed: 10× the old C \ I's error, or n·cond(K)·eps.
+    Random.seed!(7)
+    n, d = 40, 3
+    X = rand(n, d)
+    y = sin.(2π .* X[:, 1]) .+ X[:, 2]
+    jitter = SimulationStrategies.GP_JITTER
+    for (ℓ, noise_var) in ((0.5, 0.1), (5.0, 1e-6), (50.0, 1e-7))   # cond(K) ≈ 2e2, 3e7, 2e8
+        θ = (; σ2=1.0, ℓ=fill(ℓ, d), noise_var)
+        _, g = gp_nll_and_grad!(GPGradCache(n), X, θ, y, Matern52Kernel, jitter)
+        Kbase = kernelmatrix(with_lengthscale(Matern52Kernel(), θ.ℓ), RowVecs(X))
+        K = Kbase + (noise_var + jitter) * I
+        grads(W) = [-0.5 * dot(W, Kbase) * θ.σ2, -0.5 * tr(W) * noise_var]
+        αb = big.(K) \ big.(y)
+        ref = Float64.(grads(αb * αb' - inv(big.(K))))
+        C = cholesky(Symmetric(K))
+        α = C \ y
+        old = grads(α * α' - C \ Matrix{Float64}(I, n, n))
+        new = [g.σ2, g.noise_var]
+        @test cond(K) > 1e6 || ℓ == 0.5
+        @test all(abs.(new .- ref) .<= max.(10 .* abs.(old .- ref), n * cond(K) * eps() .* abs.(ref)))
+    end
+end

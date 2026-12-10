@@ -180,10 +180,12 @@ function gp_nll_and_grad!(cache::GPGradCache, xs, θ, y::Vector{Float64}, ::Type
     copyto!(α, y); LinearAlgebra.ldiv!(C, α)
     nlml = 0.5 * LinearAlgebra.dot(y, α) + 0.5 * LinearAlgebra.logdet(C) + n / 2 * log(2π)
 
-    # 2. A := K⁻¹ (C \ I in place), then A := ααᵀ − K⁻¹ = W.
+    # 2. A := K⁻¹ from the Cholesky factor (potri: 2n³/3 flops, not 2n³ for C \ I; it fills
+    #    one triangle, then mirrored), then A := ααᵀ − K⁻¹ = W.
     A = cache.A
-    fill!(A, 0.0); @inbounds for i in 1:n; A[i, i] = 1.0; end
-    LinearAlgebra.ldiv!(C, A)
+    copyto!(A, C.factors)
+    LinearAlgebra.LAPACK.potri!(C.uplo, A)
+    LinearAlgebra.copytri!(A, C.uplo)
     @inbounds for j in 1:n, i in 1:n
         A[i, j] = α[i] * α[j] - A[i, j]
     end

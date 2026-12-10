@@ -258,9 +258,7 @@ function zygote_fg!(loss_packed)
     end
 end
 
-# Relative change in the bound below which the sparse GP's optimizer stops. With the inducing
-# points among the parameters, |g| never reaches Optim's 1e-8 and x/f never stall exactly, so
-# without a tolerance on f every start ran to maxiter.
+# Relative change in the bound below which the sparse GP's optimizer stops.
 const SPARSE_F_RELTOL = 1e-6
 
 # Zygote-differentiated joint optimization of (kernel hyperparameters, inducing points) over
