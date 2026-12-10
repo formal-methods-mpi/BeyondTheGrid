@@ -411,11 +411,12 @@ job_y_function(y_factory::Function, job::SimulationJob, config::StudyConfig) =
 """
     run_job(root, array_task_id, example::Example) -> String
 
-Step 2: simulate the training data of job `array_task_id`, fit the surrogate families of
-`example.fit_configs` (one worker process each, up to `SLURM_CPUS_PER_TASK`, 1 outside Slurm; a
-single fit gets all of them as BLAS threads), score them on the test set of the job's run
-(`example_test_set`), and save the evaluations to `results_large/jobs_<tag>_results/job_<id>.jld2`,
-which it returns.
+Step 2: simulate the training data of job `array_task_id`, fit the surrogates of
+`example.fit_configs`, score them on the test set of the job's run (`example_test_set`), and save
+the evaluations to `results_large/jobs_<tag>_results/job_<id>.jld2`, which it returns. The fits run
+in parallel, one per CPU (`SLURM_CPUS_PER_TASK`, 1 outside Slurm) and the GPs first, so that each GP
+has a CPU of its own (`step2_flags`) and XGBoost and the net take the first ones to free up; a job
+with a single fit gives it all CPUs as BLAS threads.
 """
 function run_job(root::AbstractString, array_task_id::Integer, example::Example)
     jobs_dir = joinpath(root, "jobs")

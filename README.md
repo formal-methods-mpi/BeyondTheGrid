@@ -144,9 +144,6 @@ as any example and writes to `data/SobolExactExample/`:
 bash slurm/bash_scripts/submit.sh SobolExactExample
 ```
 
-A job has the training data and test points of `SobolExample`'s job of the same `design_tag` and
-`job_id`, so match the two result folders by these, not by `config_id`. At 4 levels per factor, a
-job runs one fit on 8 BLAS threads and needs a partition that allows 2 days.
 
 
 ## Running locally

@@ -16,17 +16,16 @@ study = load_example(joinpath(@__DIR__, "SobolExample.jl"))
 designs() = [StudyConfig(config; n_per_dim=first(config.n_per_dim):max_exact_size) => truth
              for (config, truth) in study.designs() if config.design_tag in checked_designs]
 
-## The study's primary surrogate, fitted exactly: Matérn-5/2, known noise plus a nugget.
-fit_configs(training_data) = FitConfig[FitGPConfig(; kernel_functions=[Matern52Kernel])]
+## The study's primary surrogate, fitted exactly, with the sparse GP's noise model and number of
+## starts (preregistration, "Methods").
+fit_configs(training_data) = FitConfig[FitGPConfig(; kernel_functions=[Matern52Kernel],
+    n_hyperparameter_starts=FitSparseGPConfig().n_hyperparameter_starts)]
 
-## A job has one fit, so `run_job` gives it all the CPUs as BLAS threads. With 8, the fits of the
-## largest size took 5 to 13 hours (gp_calibration on the pilot, December 2026). The smaller
-## size takes minutes on one.
 Example(;
     designs,
     y_factory=study.y_factory,
     fit_configs,
     sobol=study.sobol,
-    sbatch=m -> m == max_exact_size ? "--partition=long --cpus-per-task=8 --mem=48G --time=2-00:00:00" :
+    sbatch=m -> m == max_exact_size ? "--partition=long --cpus-per-task=2 --mem=48G --time=3-00:00:00" :
                                       "--cpus-per-task=1 --mem=8G --time=02:00:00",
 )

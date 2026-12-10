@@ -203,7 +203,7 @@ function gp_nll_and_grad!(cache::GPGradCache, xs, θ, y::Vector{Float64}, ::Type
     #    is 0, W is symmetric). If (Δ_d/ℓ_d)² overflows (a tiny ℓ_d), the kernel and its
     #    derivative are 0 for that pair, so it is skipped instead of computing 0·Inf = NaN.
     g_logℓ = zeros(p)
-    @inbounds for i in 1:n, j in (i+1):n
+    @inbounds for j in 2:n, i in 1:(j-1)   # down the columns of A, as Julia stores them
         r2 = 0.0
         for d in 1:p
             z = (xs[i, d] - xs[j, d]) / ℓ[d]

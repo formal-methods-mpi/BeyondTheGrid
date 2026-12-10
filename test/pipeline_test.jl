@@ -548,12 +548,13 @@ end
         @test SimulationStrategies.test_points(config) == SimulationStrategies.test_points(study_config)
     end
 
-    # One exact fit with the settings of the other examples' primary GP. Step 4 decides on it.
+    # One exact fit with the sparse GP's noise model and number of starts. Step 4 decides on it.
     fit = only(Base.invokelatest(exact.fit_configs, small_training_data()))
     @test fit isa FitGPConfig && fit.kernel_functions == [Matern52Kernel]
-    @test (fit.n_hyperparameter_starts, fit.noise_model) == (FitGPConfig().n_hyperparameter_starts, FitGPConfig().noise_model)
+    sparse = first(Base.invokelatest(study.fit_configs, small_training_data()))
+    @test (fit.n_hyperparameter_starts, fit.noise_model) == (sparse.n_hyperparameter_starts, sparse.noise_model) == (3, :known_plus_nugget)
     @test startswith(String(gp_result_key(fit, Matern52Kernel)), exact.precision.surrogate)
-    @test occursin("--cpus-per-task=8", exact.sbatch(4)) && occursin("--cpus-per-task=1 ", exact.sbatch(3))
+    @test occursin("--cpus-per-task=2 ", exact.sbatch(4)) && occursin("--cpus-per-task=1 ", exact.sbatch(3))
 end
 
 @testset "CorrelationExample scores every design on prebuilt test sets of its points, one per run" begin
