@@ -1,0 +1,5 @@
+design_tag,n_per_dim,surrogate,fits,not_converged,max_fit_seconds,max_sobol_seconds
+graded_noise_free,3,Matern52Kernel_het,4,0,317.641126957,17.949810566
+graded_noise_free,4,Matern52Kernel_het,4,0,42273.27151319,139.06598652
+graded_noisy,3,Matern52Kernel_het,4,0,393.843741481,18.625828708
+graded_noisy,4,Matern52Kernel_het,4,0,37681.149670337,139.039903276
